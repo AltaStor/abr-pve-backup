@@ -22,3 +22,9 @@ All notable changes to `abr-pve-backup` are recorded here.
   device, with the keys on pipes and the share mounted read-only. Tasks without
   a run file, or started by another user than the run file names, are refused.
   A stopped task lets the running tools discard what they wrote before it ends.
+- The `abr-pve-backup` package: `make binaries` builds `abr-nbd-tool` and
+  `nbdkit-abr-plugin` in release mode from the submodule, and `make deb` puts
+  the package together with `dpkg-deb`: the Perl modules, the binaries in
+  `/usr/lib/abr`, the `nbd` module loaded at boot, and the copyright with the
+  notices and licences of what the binaries contain. Installing it loads the
+  `nbd` module and reloads PVE's daemons.

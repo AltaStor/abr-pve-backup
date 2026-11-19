@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
+# Loads the nbd module that restores need, as it is loaded at boot from now on, and has PVE's daemons load the "abr"
+# storage. A reload restarts a daemon gracefully: tasks that are running go on.
+set -e
+
+if [ "$1" = configure ]; then
+    modprobe nbd 2>/dev/null || echo "abr-pve-backup: the nbd kernel module did not load; restores need it" >&2
+    if [ -d /run/systemd/system ]; then
+        for service in pvedaemon pveproxy pvestatd pvescheduler; do
+            systemctl reload-or-try-restart "$service.service" || true
+        done
+    fi
+fi
+exit 0

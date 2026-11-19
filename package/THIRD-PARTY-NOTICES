@@ -1,0 +1,81 @@
+abr-pve-backup: third-party notices
+===================================
+
+abr-nbd-tool and nbdkit-abr-plugin.so in /usr/lib/abr contain the software below, linked statically. The licence of
+each is in the licenses folder next to this file, under the component's name.
+
+
+AWS SDK for C++, core and S3 (aws-sdk-cpp), Apache-2.0
+------------------------------------------------------
+
+AWS SDK for C++
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+This product includes software developed by
+Amazon Technologies, Inc (http://www.amazon.com/).
+
+**********************
+THIRD PARTY COMPONENTS
+**********************
+This software includes third party software subject to the following copyrights:
+- XML parsing and utility functions from TinyXml2 - Lee Thomason.
+- JSON support from cJSON - Copyright (c) 2009-2017 Dave Gamble and cJSON contributors
+- OpenSSL build files for cmake used for Android Builds - Copyright (C) 2007-2012 LuaDist and Copyright (C) 2013 Brian Sidebotham
+- Android tool chain cmake build files - Copyright (c) 2010-2011, Ethan Rublee and Copyright (c) 2011-2014, Andrey Kamaev
+
+The licenses for these third party components are included in LICENSE.txt
+
+
+AWS Common Runtime, Apache-2.0
+------------------------------
+
+aws-crt-cpp: AWS Crt Cpp
+Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+aws-c-auth: AWS C Auth
+aws-c-cal: AWS C Cal
+aws-c-compression: AWS C Compression
+aws-c-event-stream: AWS C Event Stream
+aws-c-http: AWS C Http
+aws-c-mqtt: AWS C Mqtt
+aws-c-s3, aws-c-sdkutils, aws-checksums
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+aws-c-io: AWS C Io
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+The source/pkcs11/v2.40/pkcs11.h header file is based on Public Domain content from
+https://github.com/latchset/pkcs11-headers
+
+aws-c-common: AWS C Common
+Copyright 2018 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+
+s2n-tls (s2n), Apache-2.0
+-------------------------
+
+Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+
+
+OpenSSL (openssl), Apache-2.0
+-----------------------------
+
+Copyright (c) 1998-2026 The OpenSSL Project Authors.
+Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson.
+
+
+curl (curl), curl licence
+-------------------------
+
+Copyright (c) 1996 - 2026, Daniel Stenberg and many contributors; see the licence for the full notice.
+
+
+zlib (zlib), zlib licence
+-------------------------
+
+(C) 1995-2026 Jean-loup Gailly and Mark Adler
+
+
+CRC32C (crc32c), BSD-3-Clause
+-----------------------------
+
+Copyright 2017, The CRC32C Authors.

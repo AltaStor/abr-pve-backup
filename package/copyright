@@ -1,0 +1,21 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: abr-pve-backup
+Source: https://github.com/AltaStor/abr-pve-backup
+
+Files: *
+Copyright: 2026 Norvitex OÜ (AltaStor.com)
+License: Apache-2.0
+Comment: The Perl modules in /usr/share/perl5/PVE run inside the processes of
+ Proxmox VE, which is licensed under the AGPL-3.0-or-later, and are installed as
+ their source.
+ .
+ abr-nbd-tool and nbdkit-abr-plugin.so in /usr/lib/abr are built from
+ abr-disk-tools, abr-disk-lib and abr-backup-lib, of the same copyright and
+ licence, and contain third-party software linked statically: the AWS SDK for
+ C++ and the AWS Common Runtime, s2n-tls, OpenSSL, curl, zlib and CRC32C. Their
+ notices are in THIRD-PARTY-NOTICES, and their licences in the licenses folder,
+ next to this file.
+
+License: Apache-2.0
+ On Debian systems, the complete text of the Apache License, Version 2.0 is in
+ /usr/share/common-licenses/Apache-2.0.

@@ -1,0 +1,14 @@
+Package: abr-pve-backup
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Norvitex OÜ (AltaStor.com)
+Installed-Size: @SIZE@
+Depends: @SHLIBS@, libpve-storage-perl (>= 9.0), nbdkit (>= 1.30), nbd-client, cifs-utils, util-linux, bash, kmod
+Section: admin
+Priority: optional
+Description: AltaStor backup provider for Proxmox VE
+ The "abr" storage and the backup provider through which AltaStor backs up and
+ restores Proxmox VE virtual machines. A backup writes each disk with
+ abr-nbd-tool; a restore serves each disk's chain of backups with nbdkit and
+ nbdkit-abr-plugin on a kernel NBD device. Every task takes its instructions
+ from a run file AltaStor writes, and tasks started elsewhere are refused.

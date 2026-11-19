@@ -36,16 +36,45 @@ src/PVE/BackupProvider/Plugin/Abr/
                   NbdDevice.pm  free kernel NBD devices for restores
 formats/          the run and result files: JSON schemas, examples and the format description
 abr-disk-tools/   submodule: abr-nbd-tool and nbdkit-abr-plugin, built into the package
+package/          the package: its control template, maintainer scripts, copyright, third-party notices and the
+                  script that puts it together
 t/                the unit tests; t/lib stands in for the PVE modules they touch, t/bin for the binaries
 ```
 
-The provider installs nothing on its own: `make install` puts the Perl modules
-where PVE loads them from, and the binaries go to `/usr/lib/abr`. Every node of
-a cluster needs the modules before an "abr" storage is added, or PVE warns about
-the unknown storage type on every command. PVE's daemons (pvedaemon, pveproxy,
-pvestatd, pvescheduler) load the storage plugin when they start.
-
 The formats are the contract with abr-core: see [formats/README.md](formats/README.md).
+
+## The package
+
+```bash
+git submodule update --init abr-disk-tools
+git -C abr-disk-tools submodule update --init abr-backup-lib abr-disk-lib
+make binaries
+make deb
+```
+
+`make binaries` builds `abr-nbd-tool` and `nbdkit-abr-plugin` in release mode from the abr-disk-tools submodule, with
+only what the provider runs. Its configure fetches the AWS SDK through vcpkg (`$VCPKG_ROOT` or `~/vcpkg`), and the
+build needs what abr-disk-tools' README lists for Linux, libnbd and nbdkit's plugin headers included. Build on
+Debian 13, the base of Proxmox VE 9, so that the package depends on the libraries the nodes have.
+
+`make deb` puts `build/abr-pve-backup_<version>_<arch>.deb` together from what was built, with `dpkg-deb`; it needs
+only dpkg-dev. The version is the provider's `$VERSION` in `Abr.pm`, and the binaries report it too, with the
+abr-disk-tools commit they come from, such as `0.1.0+ga41733c2db93`.
+
+The package installs:
+
+- the Perl modules in `/usr/share/perl5/PVE`, where PVE loads them from;
+- `abr-nbd-tool` and `nbdkit-abr-plugin.so` in `/usr/lib/abr`;
+- `/usr/lib/modules-load.d/abr-pve-backup.conf`, which loads the `nbd` kernel module at boot for restores;
+- the copyright, the third-party notices and their licences in `/usr/share/doc/abr-pve-backup`.
+
+It depends on nbdkit, nbd-client and cifs-utils from Debian, and on PVE 9's storage library. Installing it loads the
+`nbd` module and reloads PVE's daemons (pvedaemon, pveproxy, pvestatd, pvescheduler), which load the storage plugin
+when they start; running tasks go on. Every node of a cluster needs the package before an "abr" storage is added, and
+the storage has to go before the package does, or PVE warns about the unknown storage type on every command.
+
+The binaries link the AWS SDK, OpenSSL, curl and zlib statically, as vcpkg builds them, so a security fix in one of
+those reaches the nodes with a new build of the package, not with Debian's updates.
 
 ## Tests
 
