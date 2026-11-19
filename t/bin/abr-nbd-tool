@@ -1,0 +1,18 @@
+#!/bin/sh
+# Test stand-in for abr-nbd-tool: prints the version, or backs up nothing while printing what the real tool prints.
+# It records its arguments, and the names of the keys it read on standard input, in $ABR_TEST_DIR.
+# A backup named *fail* fails as a missing dirty bitmap does.
+[ "$1" = --version ] && { echo 1.0.0; exit 0; }
+name=; prev=
+for arg; do [ "$prev" = --name ] && name=$arg; prev=$arg; done
+printf '%s\n' "$@" > "$ABR_TEST_DIR/args-$name"
+case " $* " in *" --stdin-keys "*)
+    while IFS= read -r line && [ -n "$line" ]; do echo "${line%%=*}"; done > "$ABR_TEST_DIR/keys-$name" ;;
+esac
+case $name in *fail*)
+    echo "Error: the NBD export offers no dirty bitmap 'x'" >&2
+    printf '{\n  "command": "backup",\n  "status": "error",\n  "error": "the NBD export offers no dirty bitmap '"'x'"'"\n}\n'
+    exit 1 ;;
+esac
+for p in 0 5 10 15 50 100; do echo "$p%"; done
+printf '{\n  "command": "backup",\n  "status": "ok",\n  "name": "%s",\n  "raw_data_size": 1048576,\n  "stored_data_size": 4096\n}\n' "$name"

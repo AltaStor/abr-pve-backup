@@ -9,7 +9,7 @@ PERL5DIR = /usr/share/perl5
 .PHONY: test install
 
 test:
-	prove -T -Isrc t/
+	prove -T -Isrc -It/lib t/
 
 install:
 	cd src && find PVE -name '*.pm' -exec install -D -m 0644 {} "$(DESTDIR)$(PERL5DIR)/{}" \;

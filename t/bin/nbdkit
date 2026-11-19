@@ -1,0 +1,41 @@
+#!/usr/bin/perl
+# Test stand-in for nbdkit with nbdkit-abr-plugin: prints the versions, or listens on the socket of -U, writes the
+# pidfile of -P and waits to be stopped. It records its arguments, and whether it read the key of key=-FD, in
+# $ABR_TEST_DIR. A chain with a backup named nosuch fails as a missing backup does, before the pidfile; one named
+# badkey fails after it, as a chain on S3 does, which opens only then.
+use strict;
+use warnings;
+use IO::Socket::UNIX;
+
+if (grep { $_ eq '--version' } @ARGV) { print "nbdkit 1.42.3\nabr 1.0.0\n"; exit 0; }
+my %opt;
+for (my $i = 0; $i < @ARGV; $i++) {
+    $opt{socket} = $ARGV[++$i] if $ARGV[$i] eq '-U';
+    $opt{pidfile} = $ARGV[++$i] if $ARGV[$i] eq '-P';
+    $opt{$1} = $2 if $ARGV[$i] =~ m/^(chain|key|secret-key)=(.*)$/;
+}
+open(my $args, '>', "$ENV{ABR_TEST_DIR}/nbdkit-args-$opt{chain}") or die;
+print {$args} map { "$_\n" } @ARGV;
+if (($opt{key} // '') =~ m/^-([0-9]+)$/) {
+    open(my $fh, '<&=', $1) or die "nbdkit: error: cannot read key: $!\n";
+    my $key = <$fh>;
+    print {$args} "read key: $key\n";
+}
+close($args);
+if ($opt{chain} =~ m/\bnosuch\b/) {
+    print STDERR "nbdkit: error: Failed to open index file nosuch.abri\n";
+    print STDERR "nbdkit: error: failed to open backup 'nosuch'\n";
+    exit 1;
+}
+my $server = IO::Socket::UNIX->new(Type => SOCK_STREAM(), Local => $opt{socket}, Listen => 1) or die "listen: $!";
+open(my $pid, '>', $opt{pidfile}) or die;
+print {$pid} "$$\n";
+close($pid);
+if ($opt{chain} =~ m/\bbadkey\b/) {
+    close($server);
+    print STDERR "nbdkit: error: the key does not decrypt backup 'badkey'\n";
+    select(undef, undef, undef, 0.5);
+    exit 1;
+}
+$SIG{TERM} = sub { unlink($opt{socket}); exit 0 };
+sleep(1) while 1;

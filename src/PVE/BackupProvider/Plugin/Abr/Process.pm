@@ -1,0 +1,220 @@
+package PVE::BackupProvider::Plugin::Abr::Process;
+
+# The processes the provider starts: secrets reach them on pipes rather than on command lines, and the tools of one
+# backup run side by side with their output passed on line by line.
+#
+# Children stay in the task's process group, so stopping the task stops them too.
+
+use strict;
+use warnings;
+
+use Exporter qw(import);
+use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
+use IO::Select;
+use POSIX qw(WNOHANG);
+use Time::HiRes qw(time);
+
+our @EXPORT_OK = qw(secret_pipe spawn run_jobs);
+
+# How long jobs get after a stop to end on the signal the task sent them, before they are sent one of their own, and
+# before they are killed. Tests shorten both.
+our $STOP_GRACE = 5;
+our $STOP_KILL = 60;
+
+# How long the output of a job that has ended is read, for what a child it left behind still writes.
+our $OUTPUT_WAIT = 2;
+
+# A pipe that holds one secret, for a child to read from a descriptor it inherits. Returns the read end, which the
+# caller closes once the child has started, and its descriptor number. Nothing is added to the secret: mount.cifs
+# would take a trailing newline as part of a password.
+sub secret_pipe {
+    my ($secret) = @_;
+
+    pipe(my $reader, my $writer) or die "cannot create a pipe: $!\n";
+    my $flags = fcntl($reader, F_GETFD, 0) // die "cannot read descriptor flags: $!\n";
+    fcntl($reader, F_SETFD, $flags & ~FD_CLOEXEC) or die "cannot pass a pipe on: $!\n";
+    print {$writer} $secret // '';
+    close($writer) or die "cannot write a pipe: $!\n";
+    my ($fd) = fileno($reader) =~ m/^(\d+)$/;
+    return ($reader, $fd);
+}
+
+#
+# Starts a command. The job is a hash:
+#   cmd    the command and its arguments
+#   env    environment variables to add
+#   input  what to write to its standard input, which is /dev/null otherwise
+#   log    a file for its output; without one, its output and errors come back on pipes
+#
+# Returns the child's PID and the read ends of its standard output and standard error.
+#
+sub spawn {
+    my (%job) = @_;
+
+    my ($input_reader, $input_writer, $output_reader, $output_writer, $error_reader, $error_writer);
+    if (defined($job{input})) {
+        pipe($input_reader, $input_writer) or die "cannot create a pipe: $!\n";
+    }
+    if (!$job{log}) {
+        pipe($output_reader, $output_writer) or die "cannot create a pipe: $!\n";
+        pipe($error_reader, $error_writer) or die "cannot create a pipe: $!\n";
+    }
+
+    my $pid = fork() // die "cannot fork: $!\n";
+    if (!$pid) {
+        eval {
+            if ($input_reader) {
+                open(STDIN, '<&', $input_reader) or die "stdin: $!\n";
+            } else {
+                open(STDIN, '<', '/dev/null') or die "stdin: $!\n";
+            }
+            if ($job{log}) {
+                open(STDOUT, '>>', $job{log}) or die "$job{log}: $!\n";
+                open(STDERR, '>&', \*STDOUT) or die "stderr: $!\n";
+            } else {
+                open(STDOUT, '>&', $output_writer) or die "stdout: $!\n";
+                open(STDERR, '>&', $error_writer) or die "stderr: $!\n";
+            }
+            $ENV{$_} = $job{env}->{$_} for keys %{ $job{env} // {} };
+            no warnings 'exec';
+            exec { $job{cmd}->[0] } @{ $job{cmd} } or die "cannot run $job{cmd}->[0]: $!\n";
+        };
+        print STDERR $@;
+        POSIX::_exit(127);
+    }
+
+    if ($input_writer) {
+        close($input_reader);
+        # The input is a few short lines of secrets, which a pipe holds until the child reads them.
+        print {$input_writer} $job{input};
+        close($input_writer);
+    }
+    close($output_writer) if $output_writer;
+    close($error_writer) if $error_writer;
+    return { pid => $pid, stdout => $output_reader, stderr => $error_reader };
+}
+
+#
+# Runs jobs, at most $opts{limit} at a time and in their order, and returns when all have ended. Each job is a hash
+# that spawn takes, plus:
+#   prepare  called just before the job starts; it may add to the job and returns handles to close once it runs
+#
+# Every line a job prints goes to $opts{line}->($job, $stream, $line), $stream being 'stdout' or 'stderr', and its end
+# to $opts{done}->($job, $status, $error), with the wait status, or the error that kept it from starting. When done
+# returns false, no further job starts, the running ones get SIGTERM, and $opts{skipped}->($job, 'failed') hears of
+# the rest.
+#
+# A stopped task signals its whole process group, the running jobs included. SIGTERM or SIGINT therefore starts no
+# further job, tells $opts{skipped}->($job, 'stopped') of those, and waits for the running ones, so that they can
+# clean up and their last lines still come through; then it dies with "interrupted by signal". Sending them a second
+# signal would kill them at once, so they get one only when they have not ended after $STOP_GRACE seconds, and
+# SIGKILL after $STOP_KILL.
+#
+sub run_jobs {
+    my ($jobs, %opts) = @_;
+
+    my $limit = $opts{limit} // 1;
+    my @queue = @$jobs;
+    my %running;
+    my $select = IO::Select->new();
+    my $stopping = 0;
+
+    my ($interrupted, $signalled, $killed);
+    local $SIG{TERM} = sub { $interrupted //= time() };
+    local $SIG{INT} = $SIG{TERM};
+
+    my $finish = sub {
+        my ($job, $status, $error) = @_;
+        my $continue = $opts{done}->($job, $status, $error);
+        return if $continue || $stopping;
+        $stopping = 1;
+        kill('TERM', map { $_->{pid} } values %running);
+        $opts{skipped}->($_, 'failed') for splice(@queue);
+    };
+
+    while (@queue || %running) {
+        if ($interrupted) {
+            if (!$stopping) {
+                $stopping = 1;
+                $opts{skipped}->($_, 'stopped') for splice(@queue);
+            }
+            my @pids = map { $_->{pid} } values %running;
+            my $waited = time() - $interrupted;
+            if ($waited >= $STOP_GRACE && !$signalled) {
+                kill('TERM', @pids);
+                $signalled = 1;
+            }
+            if ($waited >= $STOP_KILL && !$killed) {
+                kill('KILL', @pids);
+                $killed = 1;
+            }
+        }
+
+        while (!$stopping && @queue && keys(%running) < $limit) {
+            my $job = shift(@queue);
+            my $child = eval {
+                my @close = $job->{prepare} ? $job->{prepare}->($job) : ();
+                my $started = eval { spawn(%$job) };
+                my $error = $@;
+                close($_) for @close;
+                die $error if $error;
+                $started;
+            };
+            if (!$child) {
+                $finish->($job, undef, $@ || "cannot start\n");
+                next;
+            }
+            $job->{pid} = $child->{pid};
+            $job->{open} = 0;
+            for my $stream (qw(stdout stderr)) {
+                my $fh = $child->{$stream} or next;
+                $job->{handles}->{fileno($fh)} = { fh => $fh, stream => $stream, buffer => '' };
+                $job->{open}++;
+                $select->add($fh);
+            }
+            $running{ $child->{pid} } = $job;
+        }
+
+        for my $fh ($select->can_read(0.5)) {
+            my $fileno = fileno($fh);
+            my ($job) = grep { $_->{handles}->{$fileno} } values %running;
+            my $handle = $job->{handles}->{$fileno};
+            my $read = sysread($fh, my $chunk, 65536);
+            if ($read) {
+                $handle->{buffer} .= $chunk;
+                while ($handle->{buffer} =~ s/^([^\n]*)\n//) {
+                    $opts{line}->($job, $handle->{stream}, $1);
+                }
+                next;
+            }
+            $opts{line}->($job, $handle->{stream}, $handle->{buffer}) if length($handle->{buffer});
+            $select->remove($fh);
+            close($fh);
+            delete $job->{handles}->{$fileno};
+            $job->{open}--;
+        }
+
+        for my $pid (keys %running) {
+            my $job = $running{$pid};
+            if (!defined($job->{status})) {
+                next if waitpid($pid, WNOHANG) != $pid;
+                $job->{status} = $?;
+                $job->{ended} = time();
+            }
+            # What the job wrote is there to read once it has ended; a child it left behind may hold its output
+            # open, which is not waited for long.
+            next if $job->{open} > 0 && time() - $job->{ended} < $OUTPUT_WAIT;
+            for my $handle (values %{ $job->{handles} }) {
+                $opts{line}->($job, $handle->{stream}, $handle->{buffer}) if length($handle->{buffer});
+                $select->remove($handle->{fh});
+                close($handle->{fh});
+            }
+            delete $running{$pid};
+            $finish->($job, $job->{status}, undef);
+        }
+    }
+    die "interrupted by signal\n" if $interrupted;
+    return;
+}
+
+1;

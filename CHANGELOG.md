@@ -13,3 +13,12 @@ All notable changes to `abr-pve-backup` are recorded here.
   task's user and storage, and every value), returning untainted values, and
   replaces result files atomically.
 - `abr-disk-tools` as a submodule, for `abr-nbd-tool` and `nbdkit-abr-plugin`.
+- The "abr" storage, `PVE::Storage::Custom::AbrPlugin`: a backup provider
+  storage without properties of its own, whose restore points AltaStor keeps.
+- The provider, `PVE::BackupProvider::Plugin::Abr`. A backup runs
+  `abr-nbd-tool` for each disk, several at a time, with the keys on standard
+  input and a share mounted read-write in a private mount namespace; a restore
+  serves each disk's chain with nbdkit and `nbdkit-abr-plugin` on a kernel NBD
+  device, with the keys on pipes and the share mounted read-only. Tasks without
+  a run file, or started by another user than the run file names, are refused.
+  A stopped task lets the running tools discard what they wrote before it ends.
