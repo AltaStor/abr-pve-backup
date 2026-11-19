@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://altastor.com/schemas/abr-pve/result.schema.json",
+  "title": "ABR for Proxmox VE: result file, version 1",
+  "description": "Written by the provider next to the run file, replaced atomically at every step of a run, and read by abr-core when the task ends. Strict for writers; readers ignore fields they do not know.",
+  "type": "object",
+  "required": ["format", "version", "kind", "run_id", "upid", "provider_version", "node", "storage", "status", "error", "started", "finished", "warnings", "disks"],
+  "properties": {
+    "format": { "const": "abr-pve-result" },
+    "version": { "const": 1 },
+    "kind": { "enum": ["backup", "restore"] },
+    "run_id": { "$ref": "run.schema.json#/$defs/run_id" },
+    "upid": { "type": "string", "pattern": "^UPID:[A-Za-z0-9.-]+:[0-9A-F]{8}:[0-9A-F]{8,9}:[0-9A-F]{8}:[a-z]+:[^:]*:[^:]+:$" },
+    "provider_version": { "type": "string" },
+    "node": { "type": "string" },
+    "storage": { "$ref": "run.schema.json#/$defs/storage_id" },
+    "status": {
+      "description": "running while the provider works, then ok or error. A file still running after the task ended means the provider died.",
+      "enum": ["running", "ok", "error"]
+    },
+    "error": { "type": ["string", "null"] },
+    "started": { "$ref": "run.schema.json#/$defs/timestamp" },
+    "finished": { "anyOf": [{ "$ref": "run.schema.json#/$defs/timestamp" }, { "type": "null" }] },
+    "warnings": { "type": "array", "items": { "type": "string" } },
+    "vmid": { "$ref": "run.schema.json#/$defs/vmid" },
+    "archive": { "$ref": "run.schema.json#/$defs/archive" },
+    "target_vmid": { "$ref": "run.schema.json#/$defs/vmid" },
+    "guest_config": {
+      "description": "The guest config PVE handed to the backup, including its #qmdump#map lines; null until backup_vm runs.",
+      "anyOf": [{ "$ref": "run.schema.json#/$defs/config_text" }, { "type": "null" }]
+    },
+    "firewall_config": { "anyOf": [{ "$ref": "run.schema.json#/$defs/config_text" }, { "type": "null" }] },
+    "disks": { "type": "object", "propertyNames": { "$ref": "run.schema.json#/$defs/device" } }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "backup" } } },
+      "then": {
+        "required": ["vmid", "archive", "guest_config", "firewall_config"],
+        "properties": {
+          "target_vmid": false,
+          "disks": { "additionalProperties": { "$ref": "#/$defs/backup_disk" } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "restore" } } },
+      "then": {
+        "required": ["archive", "target_vmid"],
+        "properties": {
+          "vmid": false,
+          "guest_config": false,
+          "firewall_config": false,
+          "disks": { "additionalProperties": { "$ref": "#/$defs/restore_disk" } }
+        }
+      }
+    }
+  ],
+  "unevaluatedProperties": false,
+  "$defs": {
+    "disk_times": {
+      "type": "object",
+      "properties": {
+        "error": { "type": ["string", "null"] },
+        "started": { "anyOf": [{ "$ref": "run.schema.json#/$defs/timestamp" }, { "type": "null" }] },
+        "finished": { "anyOf": [{ "$ref": "run.schema.json#/$defs/timestamp" }, { "type": "null" }] }
+      }
+    },
+    "backup_disk": {
+      "type": "object",
+      "required": ["name", "size", "bitmap_requested", "bitmap_granted", "bitmap_name", "kind", "status", "error", "started", "finished", "tool"],
+      "allOf": [{ "$ref": "#/$defs/disk_times" }],
+      "properties": {
+        "name": { "$ref": "run.schema.json#/$defs/backup_name" },
+        "size": { "type": "integer", "minimum": 1 },
+        "bitmap_requested": { "description": "What the provider asked PVE for.", "enum": ["use", "new", "none"] },
+        "bitmap_granted": {
+          "description": "The bitmap mode PVE reported: reuse gives an incremental, new and none a full. null until backup_vm runs.",
+          "enum": ["reuse", "new", "none", null]
+        },
+        "bitmap_name": { "type": ["string", "null"] },
+        "kind": { "enum": ["full", "incremental", null] },
+        "status": { "enum": ["pending", "running", "ok", "error"] },
+        "tool": {
+          "description": "The utility's --json result document, as it printed it.",
+          "type": ["object", "null"]
+        }
+      },
+      "unevaluatedProperties": false
+    },
+    "restore_disk": {
+      "type": "object",
+      "required": ["size", "status", "error", "started", "finished", "nbd_device"],
+      "allOf": [{ "$ref": "#/$defs/disk_times" }],
+      "properties": {
+        "size": { "type": "integer", "minimum": 1 },
+        "status": {
+          "description": "serving while PVE copies the disk, released once the provider stopped the export. Whether the copy succeeded is the task's exit status.",
+          "enum": ["pending", "serving", "released", "error"]
+        },
+        "nbd_device": { "type": ["string", "null"], "pattern": "^/dev/nbd[0-9]{1,4}$" }
+      },
+      "unevaluatedProperties": false
+    }
+  }
+}

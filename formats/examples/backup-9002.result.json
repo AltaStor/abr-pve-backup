@@ -1,0 +1,60 @@
+{
+  "format": "abr-pve-result",
+  "version": 1,
+  "kind": "backup",
+  "run_id": "6b0f3e1c-2d4a-4c1e-9a57-0e3b8f2c7d11",
+  "upid": "UPID:node1:001BD6A1:03ABB160:6AFC96DB:vzdump:9002:abr@pve!abr-core:",
+  "provider_version": "1.0.0",
+  "node": "node1",
+  "storage": "abr",
+  "vmid": 9002,
+  "archive": "backup/9002/qemu-1795467995",
+  "status": "ok",
+  "error": null,
+  "started": "2026-11-17T21:00:02Z",
+  "finished": "2026-11-17T21:00:41Z",
+  "warnings": [],
+  "guest_config": "bios: ovmf\nboot: order=scsi0\nefidisk0: local-lvm:vm-9002-disk-0,efitype=4m,size=528K\nmemory: 512\nname: uefi-vm\nscsi0: local-lvm:vm-9002-disk-1,size=5G\ntpmstate0: local-lvm:vm-9002-disk-2,size=4M,version=v2.0\n#qmdump#map:efidisk0:drive-efidisk0:local-lvm:raw:\n#qmdump#map:scsi0:drive-scsi0:local-lvm:raw:\n#qmdump#map:tpmstate0:drive-tpmstate0-backup:local-lvm:raw:\n",
+  "firewall_config": null,
+  "disks": {
+    "drive-efidisk0": {
+      "name": "vm9002-efidisk0-20261117T210000",
+      "size": 540672,
+      "bitmap_requested": "use",
+      "bitmap_granted": "reuse",
+      "bitmap_name": "snapshot-access:abr",
+      "kind": "incremental",
+      "status": "ok",
+      "error": null,
+      "started": "2026-11-17T21:00:05Z",
+      "finished": "2026-11-17T21:00:06Z",
+      "tool": { "command": "backup", "status": "ok", "name": "vm9002-efidisk0-20261117T210000", "kind": "incremental" }
+    },
+    "drive-scsi0": {
+      "name": "vm9002-scsi0-20261117T210000",
+      "size": 5368709120,
+      "bitmap_requested": "use",
+      "bitmap_granted": "new",
+      "bitmap_name": "snapshot-access:abr",
+      "kind": "full",
+      "status": "ok",
+      "error": null,
+      "started": "2026-11-17T21:00:05Z",
+      "finished": "2026-11-17T21:00:40Z",
+      "tool": { "command": "backup", "status": "ok", "name": "vm9002-scsi0-20261117T210000", "kind": "full" }
+    },
+    "drive-tpmstate0-backup": {
+      "name": "vm9002-tpmstate0-20261117T210000",
+      "size": 4194304,
+      "bitmap_requested": "new",
+      "bitmap_granted": "new",
+      "bitmap_name": "snapshot-access:abr",
+      "kind": "full",
+      "status": "ok",
+      "error": null,
+      "started": "2026-11-17T21:00:05Z",
+      "finished": "2026-11-17T21:00:06Z",
+      "tool": { "command": "backup", "status": "ok", "name": "vm9002-tpmstate0-20261117T210000", "kind": "full" }
+    }
+  }
+}

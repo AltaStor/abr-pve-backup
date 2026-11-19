@@ -1,0 +1,35 @@
+{
+  "format": "abr-pve-run",
+  "version": 1,
+  "kind": "backup",
+  "run_id": "6b0f3e1c-2d4a-4c1e-9a57-0e3b8f2c7d11",
+  "created": "2026-11-17T21:00:00Z",
+  "expires": "2026-11-17T21:15:00Z",
+  "task_user": "abr@pve!abr-core",
+  "storage": "abr",
+  "vmid": 9002,
+  "repository": {
+    "mode": "file",
+    "folder": "abr/repo1",
+    "path": "pve/9002",
+    "smb": {
+      "share": "//backup.example.com/share",
+      "username": "backup",
+      "domain": "EXAMPLE",
+      "version": "3.1.1"
+    }
+  },
+  "options": {
+    "compression": 3,
+    "parallel_disks": 4
+  },
+  "disks": {
+    "drive-efidisk0": { "name": "vm9002-efidisk0-20261117T210000", "bitmap": "use", "size": 540672 },
+    "drive-scsi0": { "name": "vm9002-scsi0-20261117T210000", "bitmap": "use", "size": 5368709120 },
+    "drive-tpmstate0-backup": { "name": "vm9002-tpmstate0-20261117T210000", "bitmap": "new", "size": 4194304 }
+  },
+  "secrets": {
+    "key": "<encryption key>",
+    "smb_password": "<share password>"
+  }
+}

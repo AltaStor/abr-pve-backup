@@ -1,0 +1,22 @@
+{
+  "format": "abr-pve-result",
+  "version": 1,
+  "kind": "restore",
+  "run_id": "0c9d7a52-81f3-4b6e-b2a0-5f1e6d3c4b29",
+  "upid": "UPID:node1:001BD164:03AB7BE2:6AFC9652:qmrestore:9010:abr@pve!abr-core:",
+  "provider_version": "1.0.0",
+  "node": "node1",
+  "storage": "abr",
+  "archive": "backup/9002/qemu-1795467995",
+  "target_vmid": 9010,
+  "status": "ok",
+  "error": null,
+  "started": "2026-11-18T09:30:03Z",
+  "finished": "2026-11-18T09:31:12Z",
+  "warnings": [],
+  "disks": {
+    "drive-efidisk0": { "size": 540672, "status": "released", "error": null, "started": "2026-11-18T09:30:04Z", "finished": "2026-11-18T09:30:05Z", "nbd_device": "/dev/nbd0" },
+    "drive-scsi0": { "size": 5368709120, "status": "released", "error": null, "started": "2026-11-18T09:30:05Z", "finished": "2026-11-18T09:31:10Z", "nbd_device": "/dev/nbd0" },
+    "drive-tpmstate0-backup": { "size": 4194304, "status": "released", "error": null, "started": "2026-11-18T09:31:10Z", "finished": "2026-11-18T09:31:11Z", "nbd_device": "/dev/nbd0" }
+  }
+}
