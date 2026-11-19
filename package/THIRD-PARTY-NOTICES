@@ -79,3 +79,10 @@ CRC32C (crc32c), BSD-3-Clause
 -----------------------------
 
 Copyright 2017, The CRC32C Authors.
+
+
+nbdkit plugin headers (nbdkit), BSD-3-Clause
+--------------------------------------------
+
+nbdkit-abr-plugin.so is compiled with the plugin headers of nbdkit, which define its entry point.
+Copyright Red Hat

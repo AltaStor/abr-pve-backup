@@ -31,10 +31,11 @@ All files live in `/run/abr` on the node: tmpfs, directory mode 0700, owner root
    writes the result file with status `running`. It replaces the result file atomically after every step, so abr-core
    can read progress at any time.
 5. At the end, in `backup_cleanup` or `restore_vm_cleanup`, the provider writes the final status and deletes the run
-   file. The secrets live on the node only while the run lasts.
+   file. The secrets live on the node only while the run lasts. After a backup, PVE hands the provider the task log,
+   which it copies to `backup-<vmid>.log` next to the result file, readable by root only.
 6. When the task has ended, abr-core reads the result file, checks that its `run_id` is the run it started, takes the
-   task's exit status from the API, and deletes the result file and any run file left over. A run the provider refused
-   leaves its run file behind, and an old result file may still carry the previous run's ID.
+   task's exit status from the API, and deletes the result file, the backup's log and any run file left over. A run
+   the provider refused leaves its run file behind, and an old result file may still carry the previous run's ID.
 
 ## Checks the provider makes
 
