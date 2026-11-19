@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 package PVE::BackupProvider::Plugin::Abr::NbdDevice;
 
 # Kernel NBD devices for restores. qemu-server takes only a file or a block device as the source of a restored disk,

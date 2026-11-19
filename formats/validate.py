@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 """Checks run and result files against the v1 schemas: validate.py FILE...
 
 The schema is picked by the file's "format" field. Exits non-zero when any file fails.

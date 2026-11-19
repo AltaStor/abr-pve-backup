@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 package PVE::BackupProvider::Plugin::Abr::Command;
 
 # The command lines the provider runs: abr-nbd-tool for the backup of a disk, nbdkit with nbdkit-abr-plugin to serve

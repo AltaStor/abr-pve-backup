@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 package PVE::Tools;
 
 # Test stand-in for the PVE::Tools functions the provider uses, with the same calling conventions.

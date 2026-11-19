@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 package PVE::BackupProvider::Plugin::Abr;
 
 # The AltaStor backup provider. PVE calls it for backups and restores on an "abr" storage, and it takes its

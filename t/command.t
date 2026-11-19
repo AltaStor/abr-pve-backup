@@ -1,4 +1,7 @@
 #!/usr/bin/perl -T
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
 # Command lines: abr-nbd-tool for a backup and nbdkit for a restore take every setting of the run file, and no secret
 # ever appears on them; an SMB repository runs them through the mount wrapper.
 

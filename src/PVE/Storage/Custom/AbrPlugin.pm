@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 package PVE::Storage::Custom::AbrPlugin;
 
 # The "abr" storage: a backup storage whose restore points live in AltaStor, not on the node. It has no properties of

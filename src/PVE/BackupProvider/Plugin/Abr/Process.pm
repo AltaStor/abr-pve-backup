@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 package PVE::BackupProvider::Plugin::Abr::Process;
 
 # The processes the provider starts: secrets reach them on pipes rather than on command lines, and the tools of one

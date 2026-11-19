@@ -1,4 +1,7 @@
 #!/usr/bin/perl -T
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
 # Processes: a secret reaches a child on a pipe exactly as given, input reaches its standard input, jobs run side by
 # side up to the limit with every line passed on, and a failed job stops the rest.
 

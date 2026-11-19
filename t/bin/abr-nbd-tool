@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
 # Test stand-in for abr-nbd-tool: prints the version, or backs up nothing while printing what the real tool prints.
 # It records its arguments, and the names of the keys it read on standard input, in $ABR_TEST_DIR.
 # A backup named *fail* fails as a missing dirty bitmap does.

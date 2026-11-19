@@ -1,4 +1,7 @@
 #!/usr/bin/perl -T
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
 # The "abr" storage: what PVE learns about it, the restore point names it takes, and that it lists, removes and prunes
 # nothing, since AltaStor keeps the restore points.
 

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+
 package PVE::BackupProvider::Plugin::Abr::RunFile;
 
 # Run and result files, version 1: what abr-core hands the provider for one backup or restore, and what the provider

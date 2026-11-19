@@ -1,4 +1,7 @@
 #!/usr/bin/perl
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
 # Test stand-in for nbdkit with nbdkit-abr-plugin: prints the versions, or listens on the socket of -U, writes the
 # pidfile of -P and waits to be stopped. It records its arguments, and whether it read the key of key=-FD, in
 # $ABR_TEST_DIR. A chain with a backup named nosuch fails as a missing backup does, before the pidfile; one named

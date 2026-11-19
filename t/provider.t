@@ -1,4 +1,7 @@
 #!/usr/bin/perl -T
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
 # The provider, called in the order vzdump and a restore call it, with stand-ins for abr-nbd-tool and nbdkit that
 # record what they were given: the result files follow every step, the tools get the settings of the run file and
 # their keys on pipes, a failed disk fails the backup, and a chain that does not open fails the restore with nbdkit's

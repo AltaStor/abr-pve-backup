@@ -1,4 +1,7 @@
 #!/usr/bin/perl -T
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
 # Run and result files: the examples of formats/ load, every value comes back untainted, and each broken run file is
 # refused with a message that names the problem and never a secret.
 
