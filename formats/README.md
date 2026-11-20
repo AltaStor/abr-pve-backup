@@ -72,7 +72,7 @@ older provider cannot safely ignore raises `version`, and a provider refuses ver
 | `disks.<device>` | backup | `name` of the new backup, `bitmap` to ask PVE for (`use`, `new` or `none`), and optionally `size` in bytes |
 | `archive` | restore | The restored volume without the storage ID, `backup/<vmid>/qemu-<ctime>` |
 | `target_vmid` | restore | The VM the task restores to |
-| `guest_config`, `firewall_config` | restore | The texts the backup's result file reported; `firewall_config` may be null |
+| `guest_config`, `firewall_config` | restore | The texts the backup's result file reported; `firewall_config` may be null. abr-core may change the guest config for the restore, see below |
 | `disks.<device>` | restore | `size` in bytes, and `chain`: backup names with the full first and the newest last |
 
 **Devices.** Disks are keyed by the QEMU drive ID that PVE uses as the NBD export name: `drive-<config key>`, such as
@@ -87,6 +87,16 @@ PVE backs up: all disk keys of the VM config except CD-ROMs, cloud-init drives a
 full and starts a new bitmap; `none` gives a full without a bitmap. abr-core asks for `new` when an active full is due,
 the encryption settings changed, or the previous run of the VM was not registered. The TPM state always gets `new`,
 because PVE attaches it only for the backup.
+
+**Restore chains.** A chain entry is a backup name below `repository.path`, or a path of names, such as
+`<session>/<name>`, when the backups of a disk lie in the folders of several sessions. Each disk has a chain of its
+own, which starts at its newest full backup, since one session may hold full backups of some disks and incrementals of
+others.
+
+**Guest config of a restore.** PVE restores the VM from the guest config the provider returns, so abr-core changes it
+for the restore it starts: the `name` of a new VM, the bridge and `link_down` of each `net<N>` line, and the storage of
+each disk in its `#qmdump#map:<key>:<device>:<storage>:<format>:` line. PVE allocates each disk on the storage of its
+map line, when the restore task has no `storage` parameter.
 
 **Repository.**
 

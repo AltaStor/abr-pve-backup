@@ -27,6 +27,7 @@ our $OWNER_UID = 0;
 my $MAX_SIZE = 4 * 1024 * 1024;
 
 my $SEGMENT = '[A-Za-z0-9_][A-Za-z0-9_ .@+=,~-]*';
+my $NAME = '[A-Za-z0-9][A-Za-z0-9_.-]{0,127}';
 
 our %PATTERN = (
     run_id => qr/^([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/,
@@ -35,7 +36,8 @@ our %PATTERN = (
     storage => qr/^([a-z][a-z0-9_.-]*[a-z0-9])$/,
     vmid => qr/^([1-9][0-9]{2,8})$/,
     device => qr/^(drive-[a-z]+[0-9]+(?:-backup)?)$/,
-    name => qr/^([A-Za-z0-9][A-Za-z0-9_.-]{0,127})$/,
+    name => qr/^($NAME)$/,
+    chain_name => qr/^($NAME(?:\/$NAME){0,7})$/,
     archive => qr/^(backup\/[0-9]{3,9}\/qemu-[0-9]{1,12})$/,
     mode => qr/^(file|s3)$/,
     relative => qr/^((?:$SEGMENT(?:\/$SEGMENT)*)?)$/,
@@ -186,6 +188,17 @@ sub load_options {
     return $options;
 }
 
+# A backup of a restore chain: its name, or a path of names below the repository's path, such as <session>/<name>,
+# when the chain spans the folders of several sessions.
+sub chain_entry {
+    my ($device, $entry) = @_;
+
+    die "run file: disks.$device.chain must hold backup names\n" if !defined($entry) || ref($entry);
+    my ($clean) = "$entry" =~ $PATTERN{chain_name}
+        or die "run file: disks.$device.chain has an invalid backup name\n";
+    return $clean;
+}
+
 sub load_disks {
     my ($data, $kind) = @_;
 
@@ -207,7 +220,7 @@ sub load_disks {
             die "run file: disks.$device.chain is too long\n" if @$chain > 1000;
             $result->{$device} = {
                 size => integer($data, "disks.$device.size", 1),
-                chain => [map { value({ name => $_ }, 'name', 'name') } @$chain],
+                chain => [map { chain_entry($device, $_) } @$chain],
             };
         }
     }

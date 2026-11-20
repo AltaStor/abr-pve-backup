@@ -7,7 +7,8 @@ All notable changes to `abr-pve-backup` are recorded here.
 ### Added
 
 - The run and result file formats, version 1, with their JSON schemas and
-  examples, in `formats/`.
+  examples, in `formats/`. A restore chain may span the folders of several
+  sessions, with entries such as `<session>/<name>`.
 - `RunFile.pm`: reads the run file of a backup or restore and checks it
   against the schema's rules (owner and mode, format and version, expiry, the
   task's user and storage, and every value), returning untainted values, and

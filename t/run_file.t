@@ -101,7 +101,9 @@ subtest 'the restore example: S3 repository and chains' => sub {
                 path_style => 1, verify_tls => 1 },
     }, 'repository');
     is_deeply($run->{disks}->{'drive-efidisk0'}->{chain},
-              ['vm9002-efidisk0-20261116T210000', 'vm9002-efidisk0-20261117T210000'], 'a chain, oldest first');
+              ['20261116T210000/vm9002-efidisk0', '20261117T210000/vm9002-efidisk0'],
+              'a chain across session folders, oldest first');
+    is_deeply($run->{disks}->{'drive-scsi0'}->{chain}, ['vm9002-scsi0-20261117T210000'], 'a chain of one backup');
     like($run->{guest_config}, qr/^bios: ovmf\n/, 'guest config');
     is($run->{firewall_config}, undef, 'no firewall config');
     ok(!tainted($run->{disks}->{'drive-efidisk0'}->{chain}->[1]), 'chain names are untainted');
@@ -198,8 +200,14 @@ subtest 'values' => sub {
             qr/drive-scsi0\.bitmap has an invalid value/);
     refused('an empty chain', changed($restore, sub { $_[0]->{disks}->{'drive-scsi0'}->{chain} = [] }), 'restore',
             qr/drive-scsi0\.chain is missing/);
-    refused('a chain name with a slash', changed($restore, sub { $_[0]->{disks}->{'drive-scsi0'}->{chain} = ['../x'] }),
-            'restore', qr/name has an invalid value/);
+    for my $name ('../x', '/x', 'x/', 'a//b', 'a/.b', 'a,b', join('/', ('a') x 9)) {
+        refused("a chain name like '$name'",
+                changed($restore, sub { $_[0]->{disks}->{'drive-scsi0'}->{chain} = [$name] }), 'restore',
+                qr/disks\.drive-scsi0\.chain has an invalid backup name/);
+    }
+    refused('a chain that holds an object',
+            changed($restore, sub { $_[0]->{disks}->{'drive-scsi0'}->{chain} = [{ name => 'x' }] }), 'restore',
+            qr/disks\.drive-scsi0\.chain must hold backup names/);
     refused('an S3 repository with an SMB share', changed($restore, sub {
         $_[0]->{repository}->{smb} = { share => '//server/share', username => 'u' } }), 'restore',
         qr/smb goes with mode file/);
