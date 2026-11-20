@@ -2,11 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
-# Loads the nbd module that restores need, as it is loaded at boot from now on, and has PVE's daemons load the "abr"
-# storage. A reload restarts a daemon gracefully: tasks that are running go on.
+# Loads the nbd module that restores need, as it is loaded at boot from now on, with the device count of
+# /usr/lib/modprobe.d/abr-pve-backup.conf, and has PVE's daemons load the "abr" storage. A reload restarts a daemon
+# gracefully: tasks that are running go on.
 set -e
 
 if [ "$1" = configure ]; then
+    # A module loaded with fewer devices takes the new count when it loads again, which it can only while no device is
+    # in use; otherwise it does at the next boot.
+    wanted=$(sed -n 's/^options nbd .*nbds_max=\([0-9]*\).*/\1/p' /usr/lib/modprobe.d/abr-pve-backup.conf 2>/dev/null)
+    loaded=$(cat /sys/module/nbd/parameters/nbds_max 2>/dev/null || true)
+    if [ -n "$wanted" ] && [ -n "$loaded" ] && [ "$loaded" -lt "$wanted" ] && ! ls /sys/block/nbd*/pid >/dev/null 2>&1; then
+        modprobe -r nbd 2>/dev/null || true
+    fi
     modprobe nbd 2>/dev/null || echo "abr-pve-backup: the nbd kernel module did not load; restores need it" >&2
     if [ -d /run/systemd/system ]; then
         for service in pvedaemon pveproxy pvestatd pvescheduler; do

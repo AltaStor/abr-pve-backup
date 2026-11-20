@@ -31,7 +31,7 @@ use PVE::BackupProvider::Plugin::Abr::RunFile qw(load_run write_result now);
 
 use base qw(PVE::BackupProvider::Plugin::Base);
 
-our $VERSION = '0.1.2';
+our $VERSION = '0.1.3';
 
 # Run and result files, and the logs of nbdkit. Tests change them.
 our $RUN_DIR = '/run/abr';

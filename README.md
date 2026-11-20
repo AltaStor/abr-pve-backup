@@ -65,7 +65,9 @@ The package installs:
 
 - the Perl modules in `/usr/share/perl5/PVE`, where PVE loads them from;
 - `abr-nbd-tool` and `nbdkit-abr-plugin.so` in `/usr/lib/abr`;
-- `/usr/lib/modules-load.d/abr-pve-backup.conf`, which loads the `nbd` kernel module at boot for restores;
+- `/usr/lib/modules-load.d/abr-pve-backup.conf`, which loads the `nbd` kernel module at boot for restores, and
+  `/usr/lib/modprobe.d/abr-pve-backup.conf`, which gives it 64 devices instead of 16, one for each restore running at
+  once;
 - the copyright, the third-party notices and their licences in `/usr/share/doc/abr-pve-backup`.
 
 It depends on nbdkit, nbd-client and cifs-utils from Debian, and on PVE 9's storage library. Installing it loads the

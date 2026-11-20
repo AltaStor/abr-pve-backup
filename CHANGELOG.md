@@ -26,6 +26,7 @@ All notable changes to `abr-pve-backup` are recorded here.
 - The `abr-pve-backup` package: `make binaries` builds `abr-nbd-tool` and
   `nbdkit-abr-plugin` in release mode from the submodule, and `make deb` puts
   the package together with `dpkg-deb`: the Perl modules, the binaries in
-  `/usr/lib/abr`, the `nbd` module loaded at boot, and the copyright with the
-  notices and licences of what the binaries contain. Installing it loads the
-  `nbd` module and reloads PVE's daemons.
+  `/usr/lib/abr`, the `nbd` module loaded at boot with 64 devices instead of
+  16, and the copyright with the notices and licences of what the binaries
+  contain. Installing it loads the `nbd` module, again with the new device count
+  when no device is in use, and reloads PVE's daemons.
