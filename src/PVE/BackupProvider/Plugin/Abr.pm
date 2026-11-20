@@ -31,7 +31,7 @@ use PVE::BackupProvider::Plugin::Abr::RunFile qw(load_run write_result now);
 
 use base qw(PVE::BackupProvider::Plugin::Base);
 
-our $VERSION = '0.1.1';
+our $VERSION = '0.1.2';
 
 # Run and result files, and the logs of nbdkit. Tests change them.
 our $RUN_DIR = '/run/abr';
@@ -259,9 +259,12 @@ sub tool_done {
     } else {
         my $repository = $state->{run}->{repository};
         my $code = defined($status) ? $status >> 8 : undef;
-        # The tool's last line on standard error says why it ended, also when it was interrupted and its result
-        # says no more than "command failed".
-        my $reason = $error // $job->{errors}->[-1] // (ref($tool) eq 'HASH' ? $tool->{error} : undef)
+        # The tool's last lines on standard error say why it ended, also when it was interrupted and its result says
+        # no more than "command failed". The first of them is often the cause, such as a repository that does not
+        # answer, and the last what failed with it.
+        my @said = map { s/^Error: //r } @{ $job->{errors} // [] };
+        my $said = @said ? join('; ', @said > 3 ? @said[-3 .. -1] : @said) : undef;
+        my $reason = $error // $said // (ref($tool) eq 'HASH' ? $tool->{error} : undef)
             // (defined($code) ? "abr-nbd-tool ended with exit code $code" : 'abr-nbd-tool ended by a signal');
         chomp($reason);
         $reason = "mounting $repository->{smb}->{share} failed: " . ($job->{errors}->[-1] // 'no reason given')

@@ -164,6 +164,20 @@ subtest 'a disk that fails' => sub {
     is(read_json("$RUN/backup-9002.result.json")->{status}, 'error', 'the result file says error');
 };
 
+subtest 'a disk whose repository does not answer says why' => sub {
+    local $0 = task('vzdump', 9002);
+    backup_run('drive-scsi0' => { name => 'vm9002-scsi0-unreachable', bitmap => 'use' });
+
+    $provider->backup_init(9002, 'qemu', 1795467997);
+    $provider->backup_vm_query_incremental(9002, { 'drive-scsi0' => $sizes{'drive-scsi0'} });
+    eval { $provider->backup_vm(9002, "bios: ovmf\n", { 'drive-scsi0' => $volumes{'drive-scsi0'} }, {}) };
+    is(read_json("$RUN/backup-9002.result.json")->{disks}->{'drive-scsi0'}->{error},
+       "S3 bucket 'b' is not accessible at endpoint http://s3.example.com:9000: curlCode: 28, Timeout was reached; "
+       . "Failed to initialize backup manager!; failed to initialize 's3' backup storage at 'b'",
+       'the cause comes first, then what failed with it');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
+};
+
 subtest 'backups AltaStor did not start' => sub {
     local $0 = task('vzdump', 9003);
     eval { $provider->backup_init(9003, 'qemu', 1795467995) };
