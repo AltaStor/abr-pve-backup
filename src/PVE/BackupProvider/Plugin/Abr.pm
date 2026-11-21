@@ -258,6 +258,11 @@ sub tool_done {
         $disk->{status} = 'ok';
         $self->info('info', sprintf('%s: %s backup %s, %d bytes read, %d stored', $device, $disk->{kind},
             $disk->{name}, $tool->{raw_data_size} // 0, $tool->{stored_data_size} // 0));
+    } elsif (defined($job->{stopped_by})) {
+        # The provider stopped this disk itself because another one failed: that one carries the cause.
+        $disk->{status} = 'error';
+        $disk->{error} = "stopped, since $job->{stopped_by} failed";
+        $self->info('warn', "$device: $disk->{error}");
     } else {
         my $repository = $state->{run}->{repository};
         my $code = defined($status) ? $status >> 8 : undef;
@@ -275,6 +280,7 @@ sub tool_done {
         $reason =~ s/^Error: //;
         $disk->{status} = 'error';
         $disk->{error} = $reason;
+        $state->{cause} //= $device;
         $self->info('err', "$device: $reason");
     }
     write_result($state->{result_file}, $state->{result});
@@ -335,16 +341,18 @@ sub backup_vm {
         line => sub { $self->tool_line(@_) },
         done => sub { $self->tool_done($state, @_) },
         skipped => sub {
-            my ($job, $why) = @_;
+            my ($job, $why, $failed) = @_;
             $job->{disk}->{status} = 'error';
             $job->{disk}->{error} = $why eq 'stopped' ? 'not started, since the backup was stopped'
-                : 'not started, since another disk failed';
+                : "not started, since $failed failed";
         },
     );
     write_result($state->{result_file}, $result);
 
+    # The message names every disk that was not backed up, and the reason of the one that failed first.
     my @failed = grep { $result->{disks}->{$_}->{status} ne 'ok' } sort keys %{ $result->{disks} };
-    die "backup of @failed failed: $result->{disks}->{$failed[0]}->{error}\n" if @failed;
+    my $cause = $state->{cause} // $failed[0];
+    die "backup of @failed failed: $result->{disks}->{$cause}->{error}\n" if @failed;
     return;
 }
 

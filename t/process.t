@@ -29,9 +29,10 @@ sub run {
             $seen{ $job->{label} }->{status} = $status;
             $seen{ $job->{label} }->{error} = $error;
             $seen{ $job->{label} }->{ended} = time();
+            $seen{ $job->{label} }->{stopped_by} = $job->{stopped_by};
             return $opts{done} ? $opts{done}->($job, $status) : 1;
         },
-        skipped => sub { $seen{ $_[0]->{label} }->{skipped} = 1 },
+        skipped => sub { $seen{ $_[0]->{label} }->{skipped} = $_[2] // $_[1] },
     );
     return \%seen;
 }
@@ -87,7 +88,9 @@ subtest 'a failed job stops the others' => sub {
                    limit => 2, done => sub { my ($job, $status) = @_; return $status == 0 });
     is($seen->{fails}->{status} >> 8, 1, 'the failed job');
     is($seen->{slow}->{status} & 127, 15, 'the running job got SIGTERM');
-    ok($seen->{queued}->{skipped}, 'the queued job never started');
+    is($seen->{slow}->{stopped_by}, 'fails', 'and knows which job stopped it');
+    is($seen->{fails}->{stopped_by}, undef, 'the failed job was not stopped');
+    is($seen->{queued}->{skipped}, 'fails', 'the queued job never started, and knows why');
     ok(time() - $start < 5, 'without waiting for the slow job');
 };
 

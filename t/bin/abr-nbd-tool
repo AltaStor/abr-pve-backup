@@ -5,7 +5,8 @@
 # Test stand-in for abr-nbd-tool: prints the version, or backs up nothing while printing what the real tool prints.
 # It records its arguments, and the names of the keys it read on standard input, in $ABR_TEST_DIR.
 # A backup named *fail* fails as a missing dirty bitmap does, and one named *unreachable* as an S3 endpoint that does
-# not answer does: the cause first, then what failed with it.
+# not answer does: the cause first, then what failed with it. One named *slow* runs until SIGTERM and then ends with
+# exit code 0 and no result, as a tool stopped early did on the test cluster.
 [ "$1" = --version ] && { echo 1.0.0; exit 0; }
 name=; prev=
 for arg; do [ "$prev" = --name ] && name=$arg; prev=$arg; done
@@ -18,6 +19,12 @@ case $name in *unreachable*)
     echo "Failed to initialize backup manager!" >&2
     echo "Error: failed to initialize 's3' backup storage at 'b'" >&2
     exit 1 ;;
+esac
+case $name in *slow*)
+    trap 'kill $! 2>/dev/null; exit 0' TERM
+    sleep 30 &
+    wait
+    exit 0 ;;
 esac
 case $name in *fail*)
     echo "Error: the NBD export offers no dirty bitmap 'x'" >&2

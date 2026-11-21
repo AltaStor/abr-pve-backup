@@ -158,10 +158,36 @@ subtest 'a disk that fails' => sub {
     my $disks = read_json("$RUN/backup-9002.result.json")->{disks};
     is($disks->{'drive-efidisk0'}->{status}, 'ok', 'the disk before it was backed up');
     is($disks->{'drive-scsi0'}->{error}, "the NBD export offers no dirty bitmap 'x'", 'the failed disk');
-    is($disks->{'drive-tpmstate0-backup'}->{error}, 'not started, since another disk failed', 'the disk after it');
+    is($disks->{'drive-tpmstate0-backup'}->{error}, 'not started, since drive-scsi0 failed', 'the disk after it');
 
     $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
     is(read_json("$RUN/backup-9002.result.json")->{status}, 'error', 'the result file says error');
+};
+
+subtest 'a disk that fails stops the others, which say so' => sub {
+    local $0 = task('vzdump', 9002);
+    backup_run(
+        'drive-efidisk0' => { name => 'vm9002-efidisk0-slow', bitmap => 'use' },
+        'drive-scsi0' => { name => 'vm9002-scsi0-fail', bitmap => 'use' },
+        'drive-tpmstate0-backup' => { name => 'vm9002-tpmstate0', bitmap => 'new' },
+    );
+    my $data = read_json("$RUN/backup-9002.json");
+    $data->{options}->{parallel_disks} = 2;
+    write_json("$RUN/backup-9002.json", $data);
+    @logged = ();
+
+    $provider->backup_init(9002, 'qemu', 1795467996);
+    $provider->backup_vm_query_incremental(9002, \%sizes);
+    eval { $provider->backup_vm(9002, "bios: ovmf\n", \%volumes, {}) };
+    like($@, qr/^backup of drive-efidisk0 drive-scsi0 drive-tpmstate0-backup failed: the NBD export offers no dirty/,
+         'the backup fails with the reason of the disk that failed, not of the first one named');
+    my $disks = read_json("$RUN/backup-9002.result.json")->{disks};
+    is($disks->{'drive-efidisk0'}->{error}, 'stopped, since drive-scsi0 failed', 'the disk running beside it');
+    is($disks->{'drive-tpmstate0-backup'}->{error}, 'not started, since drive-scsi0 failed', 'the disk after it');
+    ok((grep { $_ eq 'warn: drive-efidisk0: stopped, since drive-scsi0 failed' } @logged), 'a warning in the task log');
+    ok(!(grep { m/exit code/ } @logged), 'with no exit code taken for a cause');
+
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
 };
 
 subtest 'a disk whose repository does not answer says why' => sub {

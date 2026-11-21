@@ -104,8 +104,8 @@ sub spawn {
 #
 # Every line a job prints goes to $opts{line}->($job, $stream, $line), $stream being 'stdout' or 'stderr', and its end
 # to $opts{done}->($job, $status, $error), with the wait status, or the error that kept it from starting. When done
-# returns false, no further job starts, the running ones get SIGTERM, and $opts{skipped}->($job, 'failed') hears of
-# the rest.
+# returns false, no further job starts, the running ones get SIGTERM and the failed job's label as stopped_by, and
+# $opts{skipped}->($job, 'failed', $label) hears of the rest.
 #
 # A stopped task signals its whole process group, the running jobs included. SIGTERM or SIGINT therefore starts no
 # further job, tells $opts{skipped}->($job, 'stopped') of those, and waits for the running ones, so that they can
@@ -131,8 +131,9 @@ sub run_jobs {
         my $continue = $opts{done}->($job, $status, $error);
         return if $continue || $stopping;
         $stopping = 1;
+        $_->{stopped_by} = $job->{label} for values %running;
         kill('TERM', map { $_->{pid} } values %running);
-        $opts{skipped}->($_, 'failed') for splice(@queue);
+        $opts{skipped}->($_, 'failed', $job->{label}) for splice(@queue);
     };
 
     while (@queue || %running) {
