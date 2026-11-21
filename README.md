@@ -5,8 +5,9 @@ provider for PVE's Backup Provider API, and the package that installs them on
 every node of a cluster together with the binaries they run.
 
 abr-core drives every backup and restore. It writes a run file for the task to
-`/run/abr` over SSH and starts the task through PVE's REST API; the provider
-reads the run file and does the work on the node:
+`/run/abr` through the node helper over SSH, has the helper offer the run's
+secrets to the task, and starts the task through PVE's REST API; the provider
+reads the run file, takes the secrets and does the work on the node:
 
 - **Backup:** vzdump hands each disk of the VM to the provider as an NBD
   export, with a QEMU dirty bitmap for incrementals. The provider runs one
@@ -34,6 +35,8 @@ src/PVE/BackupProvider/Plugin/Abr/
                   Command.pm    the command lines of abr-nbd-tool, nbdkit and the SMB mount wrapper
                   Process.pm    secrets on pipes, and several tools at once with their output passed on
                   NbdDevice.pm  free kernel NBD devices for restores
+src/abr-node-helper
+                  the node helper: the only command abr-core's SSH key runs on a node
 formats/          the run and result files: JSON schemas, examples and the format description
 abr-disk-tools/   submodule: abr-nbd-tool and nbdkit-abr-plugin, built into the package
 package/          the package: its control template, maintainer scripts, copyright, third-party notices and the
@@ -64,7 +67,8 @@ abr-disk-tools commit they come from, such as `0.1.0+ga41733c2db93`.
 The package installs:
 
 - the Perl modules in `/usr/share/perl5/PVE`, where PVE loads them from;
-- `abr-nbd-tool` and `nbdkit-abr-plugin.so` in `/usr/lib/abr`;
+- `abr-nbd-tool` and `nbdkit-abr-plugin.so` in `/usr/lib/abr`, and the node helper's copy that abr-core takes into
+  `/etc/pve`, `abr-node-helper`;
 - `/usr/lib/modules-load.d/abr-pve-backup.conf`, which loads the `nbd` kernel module at boot for restores, and
   `/usr/lib/modprobe.d/abr-pve-backup.conf`, which gives it 64 devices instead of 16, one for each restore running at
   once;
@@ -77,6 +81,62 @@ the storage has to go before the package does, or PVE warns about the unknown st
 
 The binaries link the AWS SDK, OpenSSL, curl and zlib statically, as vcpkg builds them, so a security fix in one of
 those reaches the nodes with a new build of the package, not with Debian's updates.
+
+## The node helper
+
+`src/abr-node-helper` is the only command abr-core's SSH key may run on a node. abr-core writes it to
+`/etc/pve/priv/abr-node-helper`, on PVE's cluster file system, and installs its key in root's shared `authorized_keys`
+as
+
+```
+from="<abr-core>",restrict,command="/usr/bin/perl -T /etc/pve/priv/abr-node-helper" ssh-ed25519 ... altastor-inventory:<id>
+```
+
+so sshd runs the helper whatever the client asks for, with the request in `SSH_ORIGINAL_COMMAND`: no shell, no SFTP,
+no forwarding. In `/etc/pve` the helper is on every node at once, before the package and on nodes that join the cluster
+later, so the key can install the package there. The package carries the copy abr-core takes it from, in
+`/usr/lib/abr`; the helper's `$VERSION` is the provider's.
+
+| Command | What it does |
+| --- | --- |
+| `version` | The helper's version, the installed package's, and whether sshd runs it as the forced command |
+| `package-status VERSION` | Whether the installed package is `VERSION` or newer, compared as dpkg does |
+| `install-package` | Installs the package on standard input with `apt-get`, only `abr-pve-backup` for the node's architecture |
+| `put-run NAME` | Writes the run file on standard input to `/run/abr/NAME`, mode 0600, by a rename |
+| `get-result NAME` | Prints `/run/abr/NAME`, a result file; exit code 3 when there is none |
+| `remove-run BASE` | Removes `BASE.json`, `BASE.result.json` and `BASE.log` |
+| `hand-secrets BASE` | Keeps the run's secrets and hands them once to its task, see below |
+| `nbd-devices` | `nbds_max` of the `nbd` module and how many devices are in use |
+| `cluster-info` | `/etc/pve/.members`, each member's `ssh_known_hosts` and `pveproxy-ssl.pem`, the root CA, the node's public SSH host keys |
+| `remove-token INVENTORY` | Removes the inventory's token `abr@pve!altastor-<id>` with `pveum` |
+| `remove-key INVENTORY` | Removes the line marked `altastor-inventory:<id>` from the shared `authorized_keys` |
+| `update-helper` | Replaces the helper with the script on standard input, which must compile and answer `version` first; the old one stays as `abr-node-helper.previous` |
+
+Names are run names (`backup-<vmid>`, `restore-<vmid>-<ctime>`) and inventory IDs, checked by pattern; input on
+standard input has a size limit; anything else is refused with exit code 2. The helper runs in taint mode with a fixed
+`PATH`, and logs every request it grants or refuses to syslog as `abr-node-helper` (`journalctl -t abr-node-helper`).
+
+**The secrets of a run.** abr-core leaves the secrets out of the run file. It runs `hand-secrets BASE` and writes them
+on its standard input as one JSON line, `{"key": ..., "secret_key": ..., "smb_password": ...}`, keeping the SSH
+channel open. The helper locks its memory, listens on `/run/abr/BASE.secrets`, root only, and says `{"state":"ready"}`.
+The provider connects from the task, writes the run's ID and a newline, and reads
+`{"run_id": ..., "secrets": {...}}`. The helper answers only a process that is the task the run file names: it checks
+the peer's credentials (`SO_PEERCRED`), that it runs as root, and that its process name is the UPID of a task on this
+node of the run's type (`vzdump` or `qmrestore`), VM (`vmid`, or `target_vmid` for a restore) and `task_user`, and that
+it asks for the run's ID. Anyone else gets nothing and the offer stands. After the hand-off the helper says
+`{"state":"handed"}` and ends; it ends with `gone` when abr-core closes the channel and with `expired` at the run
+file's `expires`, removing the socket either way. The task keeps the secrets in memory for as long as it runs, because
+a restore reads its restore file in two provider objects: qemu-server makes one to check the guest config and another
+to restore the disks.
+
+**Updates.** abr-core compares the helper in its package with the one in `/etc/pve` before each run and runs
+`update-helper` with a newer one. A command that is running keeps its code, since Perl compiles the script when it
+starts. A broken helper never replaces a working one; should the helper be lost, setting the cluster up again with the
+root password writes it anew.
+
+**What it does not protect against.** Root on the node, which can read the secrets in the processes that use them.
+And a package is not signed: whoever holds abr-core's key can have a crafted `abr-pve-backup` package installed, and so
+run code as root.
 
 ## Tests
 

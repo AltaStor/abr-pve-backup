@@ -1,0 +1,380 @@
+#!/usr/bin/perl -T
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
+# abr-node-helper, run under a scratch root with stand-ins for dpkg, apt-get and pveum: each command does what it
+# should with valid requests and refuses the rest, and a run's secrets go only to the task the run file names.
+
+use strict;
+use warnings;
+
+use File::Path qw(make_path);
+use File::Temp qw(tempdir tempfile);
+use FindBin;
+use IO::Socket::UNIX;
+use IPC::Open3;
+use JSON::PP;
+use POSIX ();
+use Socket qw(SOCK_STREAM);
+use Symbol qw(gensym);
+use Test::More;
+
+$ENV{PATH} = '/usr/bin:/bin';
+delete @ENV{qw(IFS CDPATH ENV BASH_ENV SSH_CONNECTION SSH_ORIGINAL_COMMAND)};
+
+my $HELPER = ($FindBin::Bin =~ m/^(.*)$/)[0] . '/../src/abr-node-helper';
+my $ROOT = (tempdir(CLEANUP => 1) =~ m/^(.*)$/)[0];
+$ENV{ABR_NODE_HELPER_ROOT} = $ROOT;
+my ($NODE) = (POSIX::uname())[1] =~ m/^([^.]+)/;
+my $USER = 'abr@pve!altastor-inv1';
+make_path("$ROOT/run", "$ROOT/var/tmp", "$ROOT/etc/pve/priv");
+
+sub write_text {
+    my ($path, $text, $mode) = @_;
+
+    my ($folder) = $path =~ m{^(.*)/[^/]+$};
+    make_path($folder);
+    open(my $fh, '>', $path) or die "$path: $!";
+    print {$fh} $text;
+    close($fh);
+    chmod($mode, $path) if defined($mode);
+}
+
+sub read_text {
+    my ($path) = @_;
+
+    open(my $fh, '<', $path) or return undef;
+    local $/;
+    return scalar(<$fh>);
+}
+
+# The stand-ins: dpkg-query reports what apt-get "installed", apt-get and dpkg-deb read the fields of a package that
+# is a text file, and pveum lists the tokens of tokens.json and logs what it removes.
+write_text("$ROOT/bin/dpkg-query", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+[ -f "$root/installed" ] || exit 1
+printf 'install ok installed %s' "$(cat "$root/installed")"
+EOF
+write_text("$ROOT/bin/dpkg", <<'EOF', 0755);
+#!/bin/sh
+[ "$1" = --print-architecture ] && { echo amd64; exit 0; }
+exec /usr/bin/dpkg "$@"
+EOF
+write_text("$ROOT/bin/dpkg-deb", <<'EOF', 0755);
+#!/bin/sh
+[ "$1" = -f ] || exit 2
+grep -q '^Package: ' "$2" || exit 2
+grep -E '^(Package|Architecture|Version): ' "$2"
+EOF
+write_text("$ROOT/bin/apt-get", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+for file; do :; done
+echo "apt-get $*" >> "$root/apt.log"
+grep -q FAIL "$file" && { echo "E: broken package"; exit 100; }
+sed -n 's/^Version: //p' "$file" > "$root/installed"
+echo "Setting up abr-pve-backup"
+EOF
+write_text("$ROOT/bin/pveum", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+case "$3" in
+    list) cat "$root/tokens.json" 2>/dev/null || echo '[]' ;;
+    remove) echo "removed $4 $5" >> "$root/pveum.log" ;;
+esac
+EOF
+
+# Runs the helper with input on standard input; returns its exit code, standard output and standard error.
+sub helper {
+    my ($input, @arguments) = @_;
+
+    my $error = gensym;
+    my $pid = open3(my $in, my $out, $error, '/usr/bin/perl', '-T', $HELPER, @arguments);
+    binmode($in);
+    print {$in} $input if defined($input);
+    close($in);
+    my $stdout = do { local $/; <$out> } // '';
+    my $stderr = do { local $/; <$error> } // '';
+    waitpid($pid, 0);
+    return ($? >> 8, $stdout, $stderr);
+}
+
+sub answer_of {
+    my ($code, $stdout, $stderr) = helper(@_);
+    is($code, 0, "@_[1 .. $#_] succeeds") or diag($stderr);
+    return eval { decode_json($stdout) } // {};
+}
+
+subtest 'version and the request' => sub {
+    my $version = answer_of(undef, 'version');
+    require PVE::BackupProvider::Plugin::Abr;
+    is($version->{helper}, $PVE::BackupProvider::Plugin::Abr::VERSION, 'the helper has the package\'s version');
+    is($version->{package}, undef, 'no package yet');
+
+    local $ENV{SSH_ORIGINAL_COMMAND} = '/usr/bin/perl -T /etc/pve/priv/abr-node-helper version';
+    my ($code, $stdout) = helper(undef);
+    is(eval { decode_json($stdout)->{helper} }, $version->{helper}, 'the way abr-core calls it under SSH');
+    for my $request ('version; rm -rf /', 'sftp', 'put-run a b c d e', '', 'version $(id)', 'nbd-devices x',
+                     'get-result', 'remove-run backup-9002 backup-9003') {
+        local $ENV{SSH_ORIGINAL_COMMAND} = $request;
+        my ($code) = helper(undef);
+        is($code, 2, "refused: '$request'");
+    }
+};
+
+subtest 'run and result files' => sub {
+    my $run = encode_json({ format => 'abr-pve-run', version => 1, kind => 'backup' });
+    is_deeply(answer_of($run, 'put-run', 'backup-9002.json'), { written => 'backup-9002.json' }, 'a run file');
+    is(read_text("$ROOT/run/abr/backup-9002.json"), $run, 'with its content');
+    is((stat("$ROOT/run/abr/backup-9002.json"))[2] & 07777, 0600, 'readable by its owner only');
+    is((stat("$ROOT/run/abr"))[2] & 07777, 0700, 'in a folder of its owner only');
+
+    for my $case (['../etc/passwd', $run], ['backup-1.json', $run], ['backup-9002.result.json', $run],
+                  ['backup-9002.json', 'not json'], ['backup-9002.json', '{"format":"other"}']) {
+        my ($code) = helper($case->[1], 'put-run', $case->[0]);
+        is($code, 2, "refused: put-run $case->[0] with " . substr($case->[1], 0, 12));
+    }
+
+    write_text("$ROOT/run/abr/backup-9002.result.json", '{"status":"ok"}');
+    my ($code, $stdout) = helper(undef, 'get-result', 'backup-9002.result.json');
+    is_deeply([$code, $stdout], [0, '{"status":"ok"}'], 'a result file');
+    is((helper(undef, 'get-result', 'backup-9003.result.json'))[0], 3, 'no such result file');
+    is((helper(undef, 'get-result', 'backup-9002.json'))[0], 2, 'a run file is not a result file');
+
+    write_text("$ROOT/run/abr/backup-9002.log", 'log');
+    is_deeply(answer_of(undef, 'remove-run', 'backup-9002'),
+              { removed => ['backup-9002.json', 'backup-9002.result.json', 'backup-9002.log'] }, 'all three removed');
+    is((helper(undef, 'remove-run', 'backup-9002.json'))[0], 2, 'remove-run takes the name of the run');
+};
+
+subtest 'the package' => sub {
+    my $package = "Package: abr-pve-backup\nArchitecture: amd64\nVersion: 0.1.5\n";
+    is_deeply(answer_of($package, 'install-package'), { installed => '0.1.5' }, 'installed');
+    like(read_text("$ROOT/apt.log"), qr{install -y -q -o DPkg::Lock::Timeout=300 \Q$ROOT\E/var/tmp/abr-pve-backup-\w+\.deb},
+         'by apt-get from a file of its own');
+    is_deeply(answer_of(undef, 'version')->{package}, '0.1.5', 'version names it');
+    is_deeply(answer_of(undef, 'package-status', '0.1.5'), { installed => '0.1.5', current => JSON::PP::true },
+              'current');
+    is_deeply(answer_of(undef, 'package-status', '0.1.10'), { installed => '0.1.5', current => JSON::PP::false },
+              'older than 0.1.10, compared as Debian does');
+
+    for my $case (["Package: other\nArchitecture: amd64\nVersion: 1\n", 2, 'another package'],
+                  ["Package: abr-pve-backup\nArchitecture: arm64\nVersion: 1\n", 2, 'another architecture'],
+                  ["not a package", 2, 'not a package'],
+                  ["Package: abr-pve-backup\nArchitecture: amd64\nVersion: 0.2.0\nFAIL\n", 1, 'apt-get failing']) {
+        my ($code, $stdout, $stderr) = helper($case->[0], 'install-package');
+        is($code, $case->[1], "$case->[2]: exit code $case->[1]");
+    }
+    is(read_text("$ROOT/installed"), "0.1.5\n", 'and the installed version stays');
+    my @left = glob("$ROOT/var/tmp/*");
+    is_deeply(\@left, [], 'no package file left behind');
+};
+
+subtest 'the node and the cluster' => sub {
+    write_text("$ROOT/sys/module/nbd/parameters/nbds_max", "64\n");
+    write_text("$ROOT/sys/block/nbd0/pid", "123\n");
+    make_path("$ROOT/sys/block/nbd1");
+    is_deeply(answer_of(undef, 'nbd-devices'), { devices => 64, in_use => 1 }, 'NBD devices');
+
+    write_text("$ROOT/etc/pve/.members", encode_json({ nodelist => { node1 => {}, node2 => {}, 'x/../y' => {} } }));
+    write_text("$ROOT/etc/pve/nodes/node1/ssh_known_hosts", "node1 ssh-ed25519 AAAA1\n");
+    write_text("$ROOT/etc/pve/nodes/node1/pveproxy-ssl.pem", "CERT1\n");
+    write_text("$ROOT/etc/pve/pve-root-ca.pem", "CA\n");
+    write_text("$ROOT/etc/ssh/ssh_host_ed25519_key.pub", "ssh-ed25519 AAAAH root\@node1\n");
+    write_text("$ROOT/etc/ssh/ssh_host_ed25519_key", "PRIVATE\n");
+    my $info = answer_of(undef, 'cluster-info');
+    is_deeply([sort keys %{ $info->{nodes} }], ['node1', 'node2'], 'the members with valid names');
+    is_deeply($info->{nodes}->{node1}, { ssh_known_hosts => "node1 ssh-ed25519 AAAA1\n", pveproxy_ssl_pem => "CERT1\n" },
+              'each one\'s host keys and certificate');
+    is_deeply($info->{nodes}->{node2}, { ssh_known_hosts => undef, pveproxy_ssl_pem => undef }, 'or none');
+    is($info->{root_ca}, "CA\n", 'the root CA');
+    is($info->{host_keys}, "ssh-ed25519 AAAAH root\@node1\n", 'this node\'s public host keys, not its private ones');
+};
+
+subtest 'tokens and keys of an inventory' => sub {
+    write_text("$ROOT/tokens.json", encode_json([{ tokenid => 'altastor-inv1' }, { tokenid => 'other' }]));
+    is_deeply(answer_of(undef, 'remove-token', 'inv-1'), { removed => JSON::PP::true }, 'the token removed');
+    is(read_text("$ROOT/pveum.log"), "removed abr\@pve altastor-inv1\n", 'with pveum');
+    is_deeply(answer_of(undef, 'remove-token', 'inv2'), { removed => JSON::PP::false }, 'none for another inventory');
+    is((helper(undef, 'remove-token', '../x'))[0], 2, 'an invalid inventory is refused');
+
+    my $other = "ssh-rsa AAAAOTHER admin\@desk\n";
+    write_text("$ROOT/etc/pve/priv/authorized_keys",
+               $other . "from=\"192.0.2.10\",restrict ssh-ed25519 AAAAK altastor-inventory:inv-1\n");
+    is_deeply(answer_of(undef, 'remove-key', 'inv-1'), { removed => JSON::PP::true }, 'the key removed');
+    is(read_text("$ROOT/etc/pve/priv/authorized_keys"), $other, 'every other line kept');
+    is_deeply(answer_of(undef, 'remove-key', 'inv-1'), { removed => JSON::PP::false }, 'gone already');
+};
+
+subtest 'updating the helper' => sub {
+    my $source = read_text($HELPER);
+    write_text("$ROOT/etc/pve/priv/abr-node-helper", $source);
+    (my $newer = $source) =~ s/^our \$VERSION = '[^']+';/our \$VERSION = '9.9.9';/m;
+    is_deeply(answer_of($newer, 'update-helper'), { helper => '9.9.9' }, 'a newer helper');
+    is(read_text("$ROOT/etc/pve/priv/abr-node-helper"), $newer, 'in place');
+    is(read_text("$ROOT/etc/pve/priv/abr-node-helper.previous"), $source, 'the old one kept');
+
+    (my $broken = $source) =~ s/^sub answer \{/sub answer {{/m;
+    for my $case ([$broken, 1, 'one that does not compile'], ["#!/bin/sh\necho\n", 2, 'not the helper']) {
+        my ($code) = helper($case->[0], 'update-helper');
+        is($code, $case->[1], "$case->[2] is not taken");
+        is(read_text("$ROOT/etc/pve/priv/abr-node-helper"), $newer, 'and the helper stays');
+    }
+    ok(!-e "$ROOT/etc/pve/priv/abr-node-helper.candidate", 'no candidate left behind');
+};
+
+# ---- the secrets of a run -------------------------------------------------------------------------------------------
+
+my $RUN_ID = 'run-0001';
+my $SECRETS = { key => 'the-key', secret_key => 'the-secret' };
+
+sub upid_name {
+    my ($node, $type, $vmid, $user) = @_;
+    return "task UPID:$node:0014A3F2:04B3AF5C:6AFF3AAC:$type:$vmid:$user:";
+}
+
+# Asks for the secrets as a process named like a PVE task; returns what came back.
+sub ask {
+    my ($name, $run_id, $path) = @_;
+
+    pipe(my $reader, my $writer) or die "pipe: $!";
+    my $pid = fork() // die "fork: $!";
+    if ($pid == 0) {
+        close($reader);
+        $0 = $name;
+        my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $path // "$ROOT/run/abr/backup-9002.secrets");
+        my $reply = '';
+        if ($socket) {
+            print {$socket} "$run_id\n";
+            $reply = do { local $/; <$socket> } // '';
+        }
+        print {$writer} $reply;
+        close($writer);
+        POSIX::_exit(0);
+    }
+    close($writer);
+    my $reply = do { local $/; <$reader> } // '';
+    waitpid($pid, 0);
+    return $reply;
+}
+
+sub start_hand_off {
+    my $expires = POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime(time() + 60));
+    write_text("$ROOT/run/abr/backup-9002.json", encode_json({
+        format => 'abr-pve-run', version => 1, kind => 'backup', run_id => $RUN_ID, vmid => 9002,
+        task_user => $USER, expires => $expires,
+    }), 0600);
+    my $error = gensym;
+    my $pid = open3(my $in, my $out, $error, '/usr/bin/perl', '-T', $HELPER, 'hand-secrets', 'backup-9002');
+    $in->autoflush(1);
+    print {$in} encode_json($SECRETS), "\n";
+    my $ready = <$out>;
+    return ($pid, $in, $out, $ready);
+}
+
+subtest 'secrets go to the task the run names, once' => sub {
+    my ($pid, $in, $out, $ready) = start_hand_off();
+    is_deeply(decode_json($ready // '{}'), { state => 'ready' }, 'ready');
+    ok(-S "$ROOT/run/abr/backup-9002.secrets", 'on a socket next to the run file');
+
+    is(ask(upid_name('other', 'vzdump', 9002, $USER), $RUN_ID), '', 'not to a task of another node');
+    is(ask(upid_name($NODE, 'vzdump', 9003, $USER), $RUN_ID), '', 'nor of another VM');
+    is(ask(upid_name($NODE, 'qmrestore', 9002, $USER), $RUN_ID), '', 'nor of another kind');
+    is(ask(upid_name($NODE, 'vzdump', 9002, 'root@pam'), $RUN_ID), '', 'nor of another user');
+    is(ask('perl', $RUN_ID), '', 'nor to a process that is no task');
+    is(ask(upid_name($NODE, 'vzdump', 9002, $USER), 'run-0002'), '', 'nor for another run');
+
+    my $reply = eval { decode_json(ask(upid_name($NODE, 'vzdump', 9002, $USER), $RUN_ID)) } // {};
+    is_deeply($reply, { run_id => $RUN_ID, secrets => $SECRETS }, 'to the task');
+    is_deeply(decode_json(<$out> // '{}'), { state => 'handed' }, 'which the helper says');
+    waitpid($pid, 0);
+    is($? >> 8, 0, 'and ends');
+    ok(!-e "$ROOT/run/abr/backup-9002.secrets", 'taking the socket with it');
+};
+
+subtest 'a restore\'s secrets go to the task of its target VM' => sub {
+    my $expires = POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime(time() + 60));
+    write_text("$ROOT/run/abr/restore-9002-1795467995.json", encode_json({
+        format => 'abr-pve-run', version => 1, kind => 'restore', run_id => $RUN_ID, target_vmid => 9020,
+        archive => 'backup/9002/qemu-1795467995', task_user => $USER, expires => $expires,
+    }), 0600);
+    my $error = gensym;
+    my $pid = open3(my $in, my $out, $error, '/usr/bin/perl', '-T', $HELPER, 'hand-secrets', 'restore-9002-1795467995');
+    $in->autoflush(1);
+    print {$in} encode_json($SECRETS), "\n";
+    is_deeply(decode_json(<$out> // '{}'), { state => 'ready' }, 'ready');
+    my $socket = "$ROOT/run/abr/restore-9002-1795467995.secrets";
+    is(ask(upid_name($NODE, 'qmrestore', 9002, $USER), $RUN_ID, $socket), '', 'not to a restore of the source VM');
+    my $reply = eval { decode_json(ask(upid_name($NODE, 'qmrestore', 9020, $USER), $RUN_ID, $socket)) } // {};
+    is_deeply($reply, { run_id => $RUN_ID, secrets => $SECRETS }, 'to the restore of the target VM');
+    waitpid($pid, 0);
+    is($? >> 8, 0, 'handed');
+};
+
+subtest 'secrets go away with abr-core' => sub {
+    my ($pid, $in, $out) = start_hand_off();
+    close($in);
+    is_deeply(decode_json(<$out> // '{}'), { state => 'gone' }, 'gone when abr-core closes its end');
+    waitpid($pid, 0);
+    is($? >> 8, 3, 'with exit code 3');
+    ok(!-e "$ROOT/run/abr/backup-9002.secrets", 'and no socket left');
+};
+
+subtest 'the provider takes the secrets of a run file that leaves them out' => sub {
+    require PVE::BackupProvider::Plugin::Abr::RunFile;
+    no warnings 'once';
+    local $PVE::BackupProvider::Plugin::Abr::RunFile::OWNER_UID = $<;
+    my $examples = ($FindBin::Bin =~ m/^(.*)$/)[0] . '/../formats/examples';
+    my $run = decode_json(read_text("$examples/backup-9002.json"));
+    delete $run->{secrets};
+    $run->{run_id} = $RUN_ID;
+    $run->{task_user} = $USER;
+    $run->{expires} = POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime(time() + 60));
+    my $file = "$ROOT/run/abr/backup-9002.json";
+    write_text($file, encode_json($run), 0600);
+
+    my $error = gensym;
+    my $pid = open3(my $in, my $out, $error, '/usr/bin/perl', '-T', $HELPER, 'hand-secrets', 'backup-9002');
+    $in->autoflush(1);
+    my $smb = { key => 'the-key', smb_password => 'the-password' };
+    print {$in} encode_json($smb), "\n";
+    <$out>;
+
+    local $0 = upid_name($NODE, 'vzdump', 9002, $USER);
+    my $loaded = PVE::BackupProvider::Plugin::Abr::RunFile::load_run($file, 'backup', 'abr');
+    is_deeply($loaded->{secrets}, { %$smb, secret_key => undef }, 'from the helper');
+    is_deeply(decode_json(<$out> // '{}'), { state => 'handed' }, 'once');
+    waitpid($pid, 0);
+
+    # qemu-server reads a restore file in two provider objects of one task.
+    my $again = PVE::BackupProvider::Plugin::Abr::RunFile::load_run($file, 'backup', 'abr');
+    is_deeply($again->{secrets}, $loaded->{secrets}, 'the task reads the run file again and keeps them');
+
+    pipe(my $reader, my $writer) or die "pipe: $!";
+    my $child = fork() // die "fork: $!";
+    if ($child == 0) {
+        close($reader);
+        eval { PVE::BackupProvider::Plugin::Abr::RunFile::load_run($file, 'backup', 'abr') };
+        print {$writer} $@;
+        close($writer);
+        POSIX::_exit(0);
+    }
+    close($writer);
+    my $refusal = do { local $/; <$reader> } // '';
+    waitpid($child, 0);
+    like($refusal, qr/^the secrets of run \Q$RUN_ID\E are not on offer/, 'but a child of the task does not');
+};
+
+subtest 'hand-off refusals' => sub {
+    unlink("$ROOT/run/abr/backup-9002.json");
+    is((helper(encode_json($SECRETS) . "\n", 'hand-secrets', 'backup-9002'))[0], 2, 'no run file');
+    write_text("$ROOT/run/abr/backup-9002.json", encode_json({
+        format => 'abr-pve-run', kind => 'backup', run_id => $RUN_ID, vmid => 9002, task_user => $USER,
+        expires => '2099-01-01T00:00:00Z' }), 0600);
+    is((helper(encode_json({ password => 'x' }) . "\n", 'hand-secrets', 'backup-9002'))[0], 2, 'an unknown secret');
+    is((helper(encode_json({ key => "a\nb" }) . "\n", 'hand-secrets', 'backup-9002'))[0], 2, 'a broken value');
+    is((helper(encode_json($SECRETS), 'hand-secrets', 'backup-9002'))[0], 2, 'secrets without their line end');
+};
+
+done_testing();

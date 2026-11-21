@@ -1,0 +1,559 @@
+#!/usr/bin/perl -T
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
+# abr-node-helper: the only command AltaStor's SSH key runs on a Proxmox VE node.
+#
+# abr-core puts its key into root's authorized_keys, which PVE shares across the cluster, as
+#
+#   from="<abr-core>",restrict,command="/usr/bin/perl -T /etc/pve/priv/abr-node-helper" ssh-ed25519 ...
+#
+# so whatever the client asks for, sshd runs this script and leaves the request in SSH_ORIGINAL_COMMAND. The script
+# itself lives in /etc/pve/priv, next to the shared authorized_keys: every node has it, also before the abr-pve-backup
+# package is installed and on nodes that join the cluster later. Perl compiles it when a command starts, so replacing
+# it leaves the commands that run as they are.
+#
+# It does only what abr-core needs once a cluster is set up, each request checked by name, path, size and format:
+#
+#   version                  the helper's version and the installed package's
+#   package-status VERSION   whether the installed package is VERSION or newer
+#   install-package          installs the abr-pve-backup package that comes on standard input
+#   put-run NAME             writes a run file from standard input to /run/abr
+#   get-result NAME          prints a result file of /run/abr
+#   remove-run BASE          removes the run, result and log files of one run
+#   hand-secrets BASE        keeps a run's secrets, read from standard input, in memory and hands them once to the
+#                            PVE task the run file names, over a Unix socket in /run/abr
+#   nbd-devices              how many kernel NBD devices the node has and how many are in use
+#   cluster-info             the cluster's members, SSH host keys and API certificates from /etc/pve
+#   remove-token INVENTORY   removes the inventory's API token of abr@pve
+#   remove-key INVENTORY     removes the inventory's line from the shared authorized_keys
+#   update-helper            replaces this script with the one on standard input, after checking that it runs
+#
+# Anything else is refused. Every request, granted or refused, is logged to syslog as abr-node-helper.
+#
+use strict;
+use warnings;
+
+use Fcntl qw(O_CREAT O_EXCL O_WRONLY);
+use File::Temp qw(tempfile);
+use IO::Select;
+use IO::Socket::UNIX;
+use JSON::PP;
+use POSIX ();
+use Socket qw(SOCK_STREAM SOL_SOCKET SO_PEERCRED);
+use Sys::Syslog qw(openlog syslog closelog);
+use Time::Local qw(timegm);
+
+our $VERSION = '0.1.5';
+
+# Tests run the script outside SSH with ABR_NODE_HELPER_ROOT, under which every path below and the stand-ins of the
+# commands it runs are found. A client of the SSH key cannot set the variable, and under SSH it is ignored anyway.
+my $ROOT = '';
+if (!defined($ENV{SSH_CONNECTION}) && ($ENV{ABR_NODE_HELPER_ROOT} // '') =~ m{^(/[A-Za-z0-9_./-]+)$}) {
+    $ROOT = $1;
+}
+$ENV{PATH} = ($ROOT ? "$ROOT/bin:" : '') . '/usr/sbin:/usr/bin:/sbin:/bin';
+delete @ENV{qw(IFS CDPATH ENV BASH_ENV PERL5LIB PERLLIB PERL5OPT)};
+
+my $RUN_DIR = "$ROOT/run/abr";
+my $HELPER = "$ROOT/etc/pve/priv/abr-node-helper";
+my $AUTHORIZED_KEYS = "$ROOT/etc/pve/priv/authorized_keys";
+my $PACKAGE = 'abr-pve-backup';
+my $TASK_USER = 'abr@pve';
+my $KEY_MARK = 'altastor-inventory';
+
+# Limits on what comes in on standard input.
+my $MAX_RUN_FILE = 4 << 20;
+my $MAX_SECRETS = 64 << 10;
+my $MAX_PACKAGE = 512 << 20;
+my $MAX_HELPER = 1 << 20;
+
+# The longest a hand-off waits for its task, whatever the run file's expiry says.
+my $MAX_HAND_OFF = 3600;
+
+my $RUN_BASE = qr/(?:backup-[1-9][0-9]{2,8}|restore-[1-9][0-9]{2,8}-[0-9]{1,12})/;
+my $INVENTORY = qr/[A-Za-z0-9][A-Za-z0-9_-]{0,63}/;
+my $DEB_VERSION = qr/[0-9][A-Za-z0-9.+~-]{0,63}/;
+my $NODE_NAME = qr/[A-Za-z0-9][A-Za-z0-9.-]{0,62}/;
+my $SECRET = qr/[^\x00-\x1f\x7f]{1,4096}/;
+
+my $JSON = JSON::PP->new->utf8->canonical;
+
+my $source = ($ENV{SSH_CONNECTION} // '') =~ m/^([0-9A-Fa-f.:]+) / ? $1 : 'local';
+# Logging never stops a request: without a syslog socket the messages are lost, and the request goes on.
+eval { openlog('abr-node-helper', 'pid', 'authpriv') };
+
+sub note {
+    my ($priority, $message) = @_;
+    eval { syslog($priority, '%s', "from $source: $message") };
+}
+
+sub refuse {
+    my ($message) = @_;
+    note('warning', "refused: $message");
+    print STDERR "abr-node-helper: $message\n";
+    exit(2);
+}
+
+sub fail {
+    my ($message) = @_;
+    note('err', "failed: $message");
+    print STDERR "abr-node-helper: $message\n";
+    exit(1);
+}
+
+sub answer {
+    my ($data) = @_;
+    print $JSON->encode($data), "\n";
+}
+
+# Reads standard input whole, up to a limit.
+sub read_input {
+    my ($limit, $what) = @_;
+
+    binmode(STDIN);
+    my $data = '';
+    while (1) {
+        my $got = sysread(STDIN, my $chunk, 1 << 20);
+        fail("reading $what: $!") if !defined($got);
+        last if $got == 0;
+        $data .= $chunk;
+        refuse("$what is larger than " . ($limit >> 10) . " KiB") if length($data) > $limit;
+    }
+    return $data;
+}
+
+sub read_file {
+    my ($path) = @_;
+
+    open(my $fh, '<:raw', $path) or return undef;
+    my $text = do { local $/; <$fh> };
+    close($fh);
+    return $text;
+}
+
+# Replaces a file by a rename, so that readers see the old content or the new one. Files in /etc/pve take no mode:
+# the cluster file system gives every file its own.
+sub write_file {
+    my ($path, $data, $mode) = @_;
+
+    my $temporary = "$path.new-$$";
+    unlink($temporary);
+    sysopen(my $fh, $temporary, O_CREAT | O_EXCL | O_WRONLY, $mode // 0600) or fail("creating $temporary: $!");
+    binmode($fh);
+    print {$fh} $data or fail("writing $temporary: $!");
+    close($fh) or fail("writing $temporary: $!");
+    rename($temporary, $path) or do { unlink($temporary); fail("replacing $path: $!") };
+}
+
+# Runs a command with its output on standard error, so that standard output stays the answer. Returns the exit code.
+sub run_quietly {
+    my (@command) = @_;
+
+    open(my $saved, '>&', \*STDOUT) or fail("cannot save standard output: $!");
+    open(STDOUT, '>&', \*STDERR) or fail("cannot redirect standard output: $!");
+    my $status = system { $command[0] } @command;
+    open(STDOUT, '>&', $saved) or fail("cannot restore standard output: $!");
+    return $status == -1 ? 127 : $status >> 8;
+}
+
+# A command's standard output, or undef when it fails.
+sub output_of {
+    my (@command) = @_;
+
+    open(my $fh, '-|', @command) or return undef;
+    my $text = do { local $/; <$fh> };
+    close($fh) or return undef;
+    return $text;
+}
+
+sub installed_version {
+    my $status = output_of('dpkg-query', '-W', '-f', '${Status} ${Version}', $PACKAGE) // '';
+    return $status =~ m/^install ok installed ($DEB_VERSION)$/ ? $1 : undef;
+}
+
+sub ensure_run_dir {
+    if (!-d $RUN_DIR) {
+        mkdir($RUN_DIR, 0700) or -d $RUN_DIR or fail("creating $RUN_DIR: $!");
+    }
+    chmod(0700, $RUN_DIR);
+}
+
+# The request: under SSH the client's command line, which may name this script the way abr-core calls it on a key
+# without the forced command; otherwise the arguments.
+sub request {
+    my @words;
+    if (defined($ENV{SSH_ORIGINAL_COMMAND})) {
+        @words = split(/ +/, $ENV{SSH_ORIGINAL_COMMAND});
+        shift(@words) if @words && $words[0] eq '/usr/bin/perl';
+        shift(@words) if @words && $words[0] eq '-T';
+        shift(@words) if @words && $words[0] =~ m{(?:^|/)abr-node-helper$};
+    } else {
+        @words = @ARGV;
+    }
+    refuse('no command given') if !@words;
+    refuse('request too long') if @words > 4 || grep { length($_) > 256 } @words;
+    return @words;
+}
+
+# ---- run files ------------------------------------------------------------------------------------------------------
+
+sub put_run {
+    my ($name) = @_;
+
+    my ($file) = ($name // '') =~ m/^($RUN_BASE\.json)$/ or refuse('put-run needs a run file name');
+    my $data = read_input($MAX_RUN_FILE, 'the run file');
+    my $run = eval { JSON::PP->new->utf8->decode($data) };
+    refuse('the run file is not a JSON object') if ref($run) ne 'HASH';
+    refuse('the run file is not an abr-pve-run file') if ($run->{format} // '') ne 'abr-pve-run';
+    ensure_run_dir();
+    # A path built in the statement that passes tainted data would be tainted too.
+    my $path = "$RUN_DIR/$file";
+    write_file($path, $data, 0600);
+    note('info', "wrote $RUN_DIR/$file");
+    answer({ written => $file });
+}
+
+sub get_result {
+    my ($name) = @_;
+
+    my ($file) = ($name // '') =~ m/^($RUN_BASE\.result\.json)$/ or refuse('get-result needs a result file name');
+    my $text = read_file("$RUN_DIR/$file");
+    if (!defined($text)) {
+        print STDERR "abr-node-helper: no $file\n";
+        exit(3);
+    }
+    binmode(STDOUT);
+    print $text;
+}
+
+sub remove_run {
+    my ($name) = @_;
+
+    my ($base) = ($name // '') =~ m/^($RUN_BASE)$/ or refuse('remove-run needs a run name');
+    my @removed = grep { unlink("$RUN_DIR/$_") } map { "$base.$_" } qw(json result.json log);
+    note('info', "removed " . (join(', ', @removed) || "nothing of $base"));
+    answer({ removed => \@removed });
+}
+
+# ---- the secrets of a run -------------------------------------------------------------------------------------------
+
+sub epoch {
+    my ($timestamp) = @_;
+
+    my ($year, $month, $day, $hour, $minute, $second) = $timestamp =~ m/(\d+)/g;
+    return timegm($second, $minute, $hour, $day, $month - 1, $year);
+}
+
+# What the task that may take a run's secrets looks like, from its run file: the run, the task type and VM, the user
+# the task runs as, and when the run file expires.
+sub expected_task {
+    my ($base) = @_;
+
+    my $text = read_file("$RUN_DIR/$base.json") // refuse("there is no run file $base.json");
+    my $run = eval { JSON::PP->new->utf8->decode($text) };
+    refuse("run file $base.json is not a JSON object") if ref($run) ne 'HASH';
+    my $kind = $run->{kind} // '';
+    my ($vmid) = (($kind eq 'backup' ? $run->{vmid} : $run->{target_vmid}) // '') =~ m/^([1-9][0-9]{2,8})$/;
+    my ($run_id) = ($run->{run_id} // '') =~ m/^([A-Za-z0-9][A-Za-z0-9_-]{0,63})$/;
+    my ($user) = ($run->{task_user} // '') =~ m/^(\Q$TASK_USER\E![A-Za-z][A-Za-z0-9_.-]*)$/;
+    my ($expires) = ($run->{expires} // '') =~ m/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)$/;
+    refuse("run file $base.json does not name its kind, VM, run, task user and expiry")
+        if ($kind ne 'backup' && $kind ne 'restore') || !$vmid || !$run_id || !$user || !$expires;
+    # A backup's run is named after its VM; a restore's after the restore point it reads, which may be another VM's.
+    my $name = $kind eq 'backup' ? "backup-$vmid"
+        : ($run->{archive} // '') =~ m{^backup/([1-9][0-9]{2,8})/qemu-([0-9]{1,12})$} ? "restore-$1-$2" : '';
+    refuse("run file $base.json does not match its name") if $base ne $name;
+    return {
+        run_id => $run_id,
+        type => $kind eq 'backup' ? 'vzdump' : 'qmrestore',
+        vmid => $vmid,
+        user => $user,
+        expires => epoch($expires),
+    };
+}
+
+# Whether the process at the other end of a connection is the PVE task the run names: root, on this node, and named
+# after the task's UPID, as PVE names its workers.
+sub peer_problem {
+    my ($client, $task) = @_;
+
+    my $credentials = getsockopt($client, SOL_SOCKET, SO_PEERCRED) or return "no peer credentials: $!";
+    my ($pid, $uid) = unpack('iI', $credentials);
+    return "process $pid runs as uid $uid" if $uid != $>;
+    my $name = read_file("/proc/$pid/cmdline") // return "process $pid has gone";
+    $name =~ s/\0+$//;
+    my ($node) = (POSIX::uname())[1] =~ m/^([^.]+)/;
+    my ($upid_node, $type, $id, $user) = $name
+        =~ m/^task UPID:([A-Za-z0-9.-]+):[0-9A-F]{8}:[0-9A-F]{8,9}:[0-9A-F]{8}:([a-z]+):([^:]*):([^:]+):$/
+        or return "process $pid is not a PVE task";
+    return "process $pid is task $type:$id of $user on $upid_node"
+        if $upid_node ne $node || $type ne $task->{type} || $id ne $task->{vmid} || $user ne $task->{user};
+    return undef;
+}
+
+# Keeps the secrets for one run and hands them to its task. They come on standard input as one JSON object; the
+# helper says {"state":"ready"} when the socket is there, and {"state":"handed"} once the task has taken them. It ends
+# when the task took them, when abr-core closes standard input, or when the run file expires.
+sub hand_secrets {
+    my ($name) = @_;
+
+    my ($base) = ($name // '') =~ m/^($RUN_BASE)$/ or refuse('hand-secrets needs a run name');
+    my $task = expected_task($base);
+
+    # On amd64, mlockall(MCL_CURRENT | MCL_FUTURE): the secrets never go to swap.
+    syscall(151, 3) == 0 or note('warning', "cannot lock memory: $!");
+
+    binmode(STDIN);
+    my $line = '';
+    while ($line !~ m/\n/) {
+        my $got = sysread(STDIN, my $chunk, 4096);
+        fail("reading the secrets: $!") if !defined($got);
+        refuse('the secrets ended before their line did') if $got == 0;
+        $line .= $chunk;
+        refuse('the secrets are larger than ' . ($MAX_SECRETS >> 10) . ' KiB') if length($line) > $MAX_SECRETS;
+    }
+    my ($json) = $line =~ m/^([^\n]*)\n/;
+    my $secrets = eval { JSON::PP->new->utf8->decode($json) };
+    refuse('the secrets are not a JSON object') if ref($secrets) ne 'HASH';
+    for my $key (keys %$secrets) {
+        refuse("unknown secret $key") if $key !~ m/^(?:key|secret_key|smb_password)$/;
+        refuse("secret $key has an invalid value") if ref($secrets->{$key}) || ($secrets->{$key} // '') !~ m/^$SECRET$/;
+    }
+    my $reply = $JSON->encode({ run_id => $task->{run_id}, secrets => $secrets }) . "\n";
+    undef $secrets;
+
+    ensure_run_dir();
+    my $path = "$RUN_DIR/$base.secrets";
+    unlink($path);
+    my $listener = do {
+        my $umask = umask(077);
+        my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM, Local => $path, Listen => 4);
+        umask($umask);
+        $socket;
+    } or fail("listening on $path: $!");
+    $| = 1;
+    answer({ state => 'ready' });
+    note('info', "keeping the secrets of $base for task $task->{type}:$task->{vmid} of $task->{user}");
+
+    my $deadline = time() + $MAX_HAND_OFF;
+    $deadline = $task->{expires} if $task->{expires} < $deadline;
+    my $select = IO::Select->new($listener, \*STDIN);
+    my $outcome = 'expired';
+    while ((my $left = $deadline - time()) > 0) {
+        my @ready = $select->can_read($left) or next;
+        if (grep { $_ == \*STDIN } @ready) {
+            my $got = sysread(STDIN, my $chunk, 4096);
+            if (!$got) {
+                $outcome = 'gone';
+                last;
+            }
+        }
+        next if !grep { $_ == $listener } @ready;
+        my $client = $listener->accept() or next;
+        if (my $problem = peer_problem($client, $task)) {
+            note('warning', "refused the secrets of $base to $problem");
+            close($client);
+            next;
+        }
+        $client->autoflush(1);
+        my $asked = '';
+        my $in = IO::Select->new($client);
+        while ($asked !~ m/\n/ && length($asked) < 128 && $in->can_read(10)) {
+            last if !sysread($client, my $chunk, 128);
+            $asked .= $chunk;
+        }
+        if ($asked ne "$task->{run_id}\n") {
+            note('warning', "refused the secrets of $base to a task that asked for another run");
+            close($client);
+            next;
+        }
+        print {$client} $reply;
+        close($client);
+        $outcome = 'handed';
+        last;
+    }
+    unlink($path);
+    undef $reply;
+    note('info', "secrets of $base: $outcome");
+    answer({ state => $outcome });
+    exit($outcome eq 'handed' ? 0 : 3);
+}
+
+# ---- the package ----------------------------------------------------------------------------------------------------
+
+sub package_status {
+    my ($wanted) = @_;
+
+    my ($version) = ($wanted // '') =~ m/^($DEB_VERSION)$/ or refuse('package-status needs a version');
+    my $installed = installed_version();
+    my $current = $installed
+        && run_quietly('dpkg', '--compare-versions', $installed, 'ge', $version) == 0 ? JSON::PP::true : JSON::PP::false;
+    answer({ installed => $installed, current => $current });
+}
+
+# Installs the package on standard input with apt, which takes its dependencies from the node's Debian repositories.
+# Only the abr-pve-backup package for this node's architecture is taken.
+sub install_package {
+    my $data = read_input($MAX_PACKAGE, 'the package');
+    my ($fh, $file) = tempfile("$PACKAGE-XXXXXXXX", DIR => "$ROOT/var/tmp", SUFFIX => '.deb', UNLINK => 1);
+    binmode($fh);
+    print {$fh} $data or fail("writing $file: $!");
+    close($fh) or fail("writing $file: $!");
+    undef $data;
+    ($file) = $file =~ m{^(/[A-Za-z0-9_./-]+)$} or fail('unexpected temporary file name');
+
+    my $fields = output_of('dpkg-deb', '-f', $file, 'Package', 'Architecture', 'Version')
+        // refuse('standard input is not a Debian package');
+    my %field = $fields =~ m/^([A-Za-z]+): (.*)$/mg;
+    my $architecture = output_of('dpkg', '--print-architecture') // '';
+    chomp($architecture);
+    refuse("the package is " . ($field{Package} // 'unnamed') . ", not $PACKAGE") if ($field{Package} // '') ne $PACKAGE;
+    refuse("the package is for " . ($field{Architecture} // 'no architecture') . ", this node is $architecture")
+        if ($field{Architecture} // '') ne $architecture;
+    my ($version) = ($field{Version} // '') =~ m/^($DEB_VERSION)$/ or refuse('the package has an invalid version');
+
+    note('info', "installing $PACKAGE $version");
+    local $ENV{DEBIAN_FRONTEND} = 'noninteractive';
+    my $code = run_quietly('apt-get', 'install', '-y', '-q', '-o', 'DPkg::Lock::Timeout=300', $file);
+    unlink($file);
+    fail("apt-get could not install $PACKAGE $version (exit code $code)") if $code != 0;
+    my $installed = installed_version() // '';
+    fail("the node has $PACKAGE " . ($installed || 'not installed') . " after installing $version")
+        if $installed ne $version;
+    answer({ installed => $installed });
+}
+
+# ---- the node and the cluster ---------------------------------------------------------------------------------------
+
+sub nbd_devices {
+    my ($count) = (read_file("$ROOT/sys/module/nbd/parameters/nbds_max") // '0') =~ m/^([0-9]+)/;
+    my @busy = glob("$ROOT/sys/block/nbd*/pid");
+    answer({ devices => 0 + ($count // 0), in_use => scalar(@busy) });
+}
+
+# What a rescan reads of the cluster: its members, the SSH host keys PVE keeps for each node, the cluster's root CA,
+# each node's own API certificate, and this node's SSH host keys. All of it is public.
+sub cluster_info {
+    my $members_text = read_file("$ROOT/etc/pve/.members") // fail('there is no /etc/pve/.members');
+    my $members = eval { JSON::PP->new->utf8->decode($members_text) };
+    fail('/etc/pve/.members is not JSON') if ref($members) ne 'HASH';
+    my %nodes;
+    for my $name (sort keys %{ $members->{nodelist} // {} }) {
+        my ($node) = $name =~ m/^($NODE_NAME)$/ or next;
+        $nodes{$node} = {
+            ssh_known_hosts => read_file("$ROOT/etc/pve/nodes/$node/ssh_known_hosts"),
+            pveproxy_ssl_pem => read_file("$ROOT/etc/pve/nodes/$node/pveproxy-ssl.pem"),
+        };
+    }
+    my $host_keys = join('', map { read_file($_) // '' } sort glob("$ROOT/etc/ssh/ssh_host_*_key.pub"));
+    answer({
+        members => $members_text,
+        root_ca => read_file("$ROOT/etc/pve/pve-root-ca.pem"),
+        nodes => \%nodes,
+        host_keys => $host_keys,
+    });
+}
+
+sub token_name {
+    my ($inventory) = @_;
+
+    (my $name = $inventory) =~ s/[^A-Za-z0-9]//g;
+    return 'altastor-' . substr($name, 0, 12);
+}
+
+sub remove_token {
+    my ($inventory) = @_;
+
+    ($inventory) = ($inventory // '') =~ m/^($INVENTORY)$/ or refuse('remove-token needs an inventory ID');
+    my $name = token_name($inventory);
+    my $list = output_of('pveum', 'user', 'token', 'list', $TASK_USER, '--output-format', 'json') // '[]';
+    my $tokens = eval { JSON::PP->new->utf8->decode($list) } // [];
+    my $present = ref($tokens) eq 'ARRAY' && grep { ref($_) eq 'HASH' && ($_->{tokenid} // '') eq $name } @$tokens;
+    if ($present) {
+        my $code = run_quietly('pveum', 'user', 'token', 'remove', $TASK_USER, $name);
+        fail("pveum could not remove the API token $TASK_USER!$name (exit code $code)") if $code != 0;
+        note('info', "removed the API token $TASK_USER!$name");
+    }
+    answer({ removed => $present ? JSON::PP::true : JSON::PP::false });
+}
+
+# Removes the inventory's own line, which ends with its mark, and leaves every other line as it was. The connection
+# that asks for it uses the key, which goes on working until it ends.
+sub remove_key {
+    my ($inventory) = @_;
+
+    ($inventory) = ($inventory // '') =~ m/^($INVENTORY)$/ or refuse('remove-key needs an inventory ID');
+    my $text = read_file($AUTHORIZED_KEYS) // '';
+    my $mark = " $KEY_MARK:$inventory";
+    my @lines = split(/\n/, $text);
+    my @kept = grep { !m/\Q$mark\E\s*$/ } @lines;
+    my $removed = @kept != @lines;
+    if ($removed) {
+        write_file($AUTHORIZED_KEYS, join('', map { "$_\n" } @kept));
+        note('info', "removed the SSH key of inventory $inventory");
+    }
+    answer({ removed => $removed ? JSON::PP::true : JSON::PP::false });
+}
+
+# Replaces this script with the one on standard input. The new script must compile and answer version before it
+# takes the place of the old one, which stays as abr-node-helper.previous.
+sub update_helper {
+    my $data = read_input($MAX_HELPER, 'the helper');
+    refuse('standard input is not abr-node-helper') if $data !~ m/\A#!\/usr\/bin\/perl -T\n(?:#.*\n)*# abr-node-helper:/;
+    my $candidate = "$HELPER.candidate";
+    unlink($candidate);
+    write_file($candidate, $data);
+    local $ENV{SSH_ORIGINAL_COMMAND};
+    delete $ENV{SSH_ORIGINAL_COMMAND};
+    my $answer = output_of('/usr/bin/perl', '-T', $candidate, 'version');
+    my $version = eval { JSON::PP->new->utf8->decode($answer // '') };
+    if (ref($version) ne 'HASH' || ($version->{helper} // '') !~ m/^$DEB_VERSION$/) {
+        unlink($candidate);
+        fail('the new helper does not run');
+    }
+    my $previous = "$HELPER.previous";
+    my $current = read_file($HELPER);
+    write_file($previous, $current) if defined($current);
+    rename($candidate, $HELPER) or do { unlink($candidate); fail("replacing $HELPER: $!") };
+    note('info', "replaced the helper $VERSION by $version->{helper}");
+    answer({ helper => $version->{helper} });
+}
+
+# ---- the request ----------------------------------------------------------------------------------------------------
+
+my @request = request();
+my ($command, @arguments) = @request;
+($command) = $command =~ m/^([a-z-]{1,32})$/ or refuse('invalid command');
+my %commands = (
+    # restricted: whether sshd runs the helper as the key's forced command, which only it sets SSH_ORIGINAL_COMMAND for.
+    'version' => sub {
+        answer({
+            helper => $VERSION,
+            package => installed_version(),
+            restricted => defined($ENV{SSH_ORIGINAL_COMMAND}) ? JSON::PP::true : JSON::PP::false,
+        });
+    },
+    'package-status' => \&package_status,
+    'install-package' => \&install_package,
+    'put-run' => \&put_run,
+    'get-result' => \&get_result,
+    'remove-run' => \&remove_run,
+    'hand-secrets' => \&hand_secrets,
+    'nbd-devices' => \&nbd_devices,
+    'cluster-info' => \&cluster_info,
+    'remove-token' => \&remove_token,
+    'remove-key' => \&remove_key,
+    'update-helper' => \&update_helper,
+);
+my $handler = $commands{$command} or refuse("unknown command $command");
+# How many arguments each command takes; a request with more or fewer is refused rather than cut short.
+my %arity = map { $_ => 1 } qw(package-status put-run get-result remove-run hand-secrets remove-token remove-key);
+refuse("$command takes " . ($arity{$command} // 0) . " argument" . (($arity{$command} // 0) == 1 ? '' : 's'))
+    if @arguments != ($arity{$command} // 0);
+note('info', join(' ', 'request:', map { m/^([A-Za-z0-9_.:+~-]*)$/ ? $1 : '?' } @request))
+    if $command ne 'version';
+# Each command takes its arguments only through its own pattern, which also untaints them.
+$handler->(@arguments);
+eval { closelog() };
+exit(0);

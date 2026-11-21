@@ -42,6 +42,7 @@ install:
 	    install -D -m 0644 "src/$$module" "$(DESTDIR)$(PERL5DIR)/$$module" || exit 1; \
 	done
 	install -D -m 0755 $(NBD_TOOL) "$(DESTDIR)$(LIBDIR)/abr-nbd-tool"
+	install -D -m 0755 src/abr-node-helper "$(DESTDIR)$(LIBDIR)/abr-node-helper"
 	install -D -m 0644 $(NBDKIT_PLUGIN) "$(DESTDIR)$(LIBDIR)/nbdkit-abr-plugin.so"
 	install -D -m 0644 package/modules-load.conf "$(DESTDIR)$(MODULES_LOAD_DIR)/abr-pve-backup.conf"
 	install -D -m 0644 package/modprobe.conf "$(DESTDIR)$(MODPROBE_DIR)/abr-pve-backup.conf"

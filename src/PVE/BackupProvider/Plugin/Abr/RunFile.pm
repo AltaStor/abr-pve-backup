@@ -8,13 +8,19 @@ package PVE::BackupProvider::Plugin::Abr::RunFile;
 #
 # pvedaemon runs the provider with Perl's taint checks, so every value of a run file passes a pattern of the schema
 # before the provider uses it, and the capture is the untainted value. Secrets never appear in an error message.
+#
+# abr-core leaves the secrets out of the run file: abr-node-helper keeps them in memory on a socket next to it and hands
+# them once to the task the run file names. A run file that holds them itself is read as it is.
 
 use strict;
 use warnings;
 
 use Exporter qw(import);
 use Fcntl qw(S_ISREG);
+use IO::Select;
+use IO::Socket::UNIX;
 use JSON::PP;
+use Socket qw(SOCK_STREAM);
 use POSIX qw(strftime);
 use Time::Local qw(timegm);
 
@@ -25,6 +31,9 @@ our $OWNER_UID = 0;
 
 # A run file is small; this bounds what a broken one costs to read.
 my $MAX_SIZE = 4 * 1024 * 1024;
+
+# How long the provider waits for abr-node-helper to hand over a run's secrets.
+our $SECRETS_TIMEOUT = 30;
 
 my $SEGMENT = '[A-Za-z0-9_][A-Za-z0-9_ .@+=,~-]*';
 my $NAME = '[A-Za-z0-9][A-Za-z0-9_.-]{0,127}';
@@ -263,11 +272,8 @@ sub load_run {
         task_user => value($data, 'task_user', 'task_user'),
         storage => value($data, 'storage', 'storage'),
         repository => load_repository($data),
-        secrets => { map { $_ => value($data, "secrets.$_", 'secret', 1) } qw(key secret_key smb_password) },
         disks => load_disks($data, $kind),
     };
-    die "run file: secrets.smb_password goes with an SMB repository\n"
-        if defined($run->{secrets}->{smb_password}) && !$run->{repository}->{smb};
 
     if ($kind eq 'backup') {
         $run->{vmid} = value($data, 'vmid', 'vmid');
@@ -285,7 +291,46 @@ sub load_run {
         if $task->{user} ne $run->{task_user};
     die "run file $file is for storage $run->{storage}, this task uses $storeid\n" if $run->{storage} ne $storeid;
     $run->{task} = $task;
+
+    my $holder = exists($data->{secrets}) ? $data : fetch_secrets($file, $run->{run_id});
+    $run->{secrets} = { map { $_ => value($holder, "secrets.$_", 'secret', 1) } qw(key secret_key smb_password) };
+    die "run file: secrets.smb_password goes with an SMB repository\n"
+        if defined($run->{secrets}->{smb_password}) && !$run->{repository}->{smb};
     return $run;
+}
+
+# Secrets a task has taken from abr-node-helper, by run file and run. A restore reads its restore file in more than one
+# provider object of the same task: qemu-server makes one to check the guest config and another to restore the disks.
+# The helper hands the secrets over only once, so the task keeps them in memory for as long as it runs.
+my %fetched;
+
+# The secrets of a run whose file leaves them out, from abr-node-helper's socket next to the run file. The helper
+# answers only the task the run file names, and only once.
+sub fetch_secrets {
+    my ($file, $run_id) = @_;
+
+    my $cached = $fetched{"$file\0$run_id"};
+    return $cached if $cached && $cached->{pid} == $$;
+    (my $path = $file) =~ s/\.json$/.secrets/;
+    my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $path)
+        or die "the secrets of run $run_id are not on offer: abr-core hands them over as it starts the task\n";
+    $socket->autoflush(1);
+    print {$socket} "$run_id\n";
+    my $reply = '';
+    my $select = IO::Select->new($socket);
+    while (length($reply) <= 1 << 20 && $select->can_read($SECRETS_TIMEOUT)) {
+        my $got = sysread($socket, my $chunk, 65536);
+        last if !$got;
+        $reply .= $chunk;
+    }
+    close($socket);
+    my $data = eval { JSON::PP->new->utf8->decode($reply) };
+    die "abr-node-helper did not hand the secrets of run $run_id to this task\n" if ref($data) ne 'HASH';
+    die "abr-node-helper answered for another run than $run_id\n" if ($data->{run_id} // '') ne $run_id;
+    die "abr-node-helper sent no secrets for run $run_id\n" if ref($data->{secrets}) ne 'HASH';
+    # A child the task forks takes no secrets from memory: it must be the task to have them.
+    $fetched{"$file\0$run_id"} = { secrets => $data->{secrets}, pid => $$ };
+    return $data;
 }
 
 # Replaces a result file at once, so that abr-core never reads half of one.

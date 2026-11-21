@@ -23,18 +23,20 @@ All files live in `/run/abr` on the node: tmpfs, directory mode 0700, owner root
 
 1. Before a run, abr-core deletes what an earlier run of the same name left behind, after it has registered or
    discarded that run's result.
-2. abr-core writes the run file over SSH with umask 077 to `<name>.tmp` and renames it, so the provider never reads a
-   partial file. The file belongs to root and has mode 0600.
-3. abr-core starts the task through the REST API with the token named in `task_user`. If the start fails, it deletes
-   the run file.
+2. abr-core writes the run file through abr-node-helper (`put-run`), which writes it to a temporary name and renames it,
+   so the provider never reads a partial file. The file belongs to root and has mode 0600. It holds no secrets: abr-core
+   streams them to the helper (`hand-secrets`), which keeps them in memory for the run's task, see Secrets.
+3. abr-core starts the task through the REST API with the token named in `task_user`. If the start fails, it withdraws
+   the secrets and deletes the run file.
 4. The provider reads the run file at its first call, `backup_init` or `archive_get_guest_config`, checks it, and
    writes the result file with status `running`. It replaces the result file atomically after every step, so abr-core
    can read progress at any time.
 5. At the end, in `backup_cleanup` or `restore_vm_cleanup`, the provider writes the final status and deletes the run
-   file. The secrets live on the node only while the run lasts. After a backup, PVE hands the provider the task log,
+   file. After a backup, PVE hands the provider the task log,
    which it copies to `backup-<vmid>.log` next to the result file, readable by root only.
-6. When the task has ended, abr-core reads the result file, checks that its `run_id` is the run it started, takes the
-   task's exit status from the API, and deletes the result file, the backup's log and any run file left over. A run
+6. When the task has ended, abr-core reads the result file through the helper (`get-result`), checks that its `run_id`
+   is the run it started, takes the task's exit status from the API, and deletes the result file, the backup's log and
+   any run file left over (`remove-run`). A run
    the provider refused leaves its run file behind, and an old result file may still carry the previous run's ID.
 
 ## Checks the provider makes
@@ -66,7 +68,7 @@ older provider cannot safely ignore raises `version`, and a provider refuses ver
 | `task_user` | both | The PVE user or API token abr-core starts tasks as, such as `abr@pve!abr-core` |
 | `storage` | both | ID of the abr storage in PVE |
 | `repository` | both | Where the backups are, see below |
-| `secrets` | both | `key` (encryption key), `secret_key` (S3), `smb_password`; all optional |
+| `secrets` | both | `key` (encryption key), `secret_key` (S3), `smb_password`; all optional. abr-core leaves `secrets` out, and the provider takes them from the node helper; an empty object means the run has none |
 | `vmid` | backup | The VM to back up |
 | `options` | backup | `compression` (0–22), `immutability` (`mode` with `retention_days` or `retention_till`), `bwlimit` (MiB/s per disk), `parallel_disks` |
 | `disks.<device>` | backup | `name` of the new backup, `bitmap` to ask PVE for (`use`, `new` or `none`), and optionally `size` in bytes |
@@ -140,6 +142,11 @@ How abr-core reads it:
 
 ## Secrets
 
+- abr-core leaves `secrets` out of the run file. The node helper keeps them in memory and offers them on the socket
+  `/run/abr/<name>.secrets`, root only; the provider connects from the task, writes the run's `run_id` and a newline,
+  and reads one JSON line, `{"run_id": ..., "secrets": {...}}`. The helper answers only the run's task, once, and the
+  offer ends when abr-core closes its SSH channel or the run file expires; the abr-pve-backup README has the details.
+  A run file that carries `secrets` itself, as hand tests write it, is read as it is, and `{}` means the run has none.
 - Secrets appear only under `secrets`. The provider never copies them into the result file, the task log, a command
   line or its own logs.
 - `key` and `secret_key` reach `abr-nbd-tool` through `--stdin-keys` as `key=` and `secret-key=` lines. The nbdkit
