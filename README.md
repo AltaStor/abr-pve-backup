@@ -42,6 +42,7 @@ abr-disk-tools/   submodule: abr-nbd-tool and nbdkit-abr-plugin, built into the 
 package/          the package: its control template, maintainer scripts, copyright, third-party notices and the
                   script that puts it together
 t/                the unit tests; t/lib stands in for the PVE modules they touch, t/bin for the binaries
+doc/testing.md    what to test where: the unit tests, the binaries' own tests, and runs on a PVE node
 ```
 
 The formats are the contract with abr-core: see [formats/README.md](formats/README.md).
@@ -147,4 +148,5 @@ make test
 runs the unit tests in `t/` under Perl's taint checks, as pvedaemon runs the
 provider. They need only Perl's core modules, not PVE: the provider is called in
 the order vzdump and a restore call it, with stand-ins for `abr-nbd-tool` and
-nbdkit that record what they were given.
+nbdkit that record what they were given. [doc/testing.md](doc/testing.md) has the
+binaries' own tests and how to test on a node of a PVE cluster.
