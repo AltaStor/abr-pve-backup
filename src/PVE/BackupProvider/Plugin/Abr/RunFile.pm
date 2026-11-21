@@ -313,7 +313,7 @@ sub fetch_secrets {
     return $cached if $cached && $cached->{pid} == $$;
     (my $path = $file) =~ s/\.json$/.secrets/;
     my $socket = IO::Socket::UNIX->new(Type => SOCK_STREAM, Peer => $path)
-        or die "the secrets of run $run_id are not on offer: abr-core hands them over as it starts the task\n";
+        or die "the secrets of run $run_id are not on offer: AltaStor hands them over only to the task it starts\n";
     $socket->autoflush(1);
     print {$socket} "$run_id\n";
     my $reply = '';

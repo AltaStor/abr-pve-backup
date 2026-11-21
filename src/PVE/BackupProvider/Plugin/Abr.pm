@@ -31,7 +31,7 @@ use PVE::BackupProvider::Plugin::Abr::RunFile qw(load_run write_result now);
 
 use base qw(PVE::BackupProvider::Plugin::Base);
 
-our $VERSION = '0.1.5';
+our $VERSION = '0.1.6';
 
 # Run and result files, and the logs of nbdkit. Tests change them.
 our $RUN_DIR = '/run/abr';
@@ -41,6 +41,9 @@ our $LOG_DIR = '/var/log/abr';
 our $NBDKIT_TIMEOUT = 120;
 # How long nbdkit gets to end after a restore of a disk, before it is killed. Tests shorten it.
 our $NBDKIT_STOP_GRACE = 10;
+
+# The restores this process has named in the task log, by process and run.
+my %announced;
 
 # Values PVE hands over pass a pattern before they reach a command line or a result.
 my %PVE_VALUE = (
@@ -459,8 +462,10 @@ sub restore_state {
     };
     $self->{'restore-states'}->{$volname} = $state;
     write_result($state->{result_file}, $state->{result});
+    # qemu-server reads the restore file in two provider objects of one task; the task log names the run once.
     $self->info('info', "run $run->{run_id}: restore of $run->{archive} to VM $run->{target_vmid} from "
-        . describe_repository($run->{repository}) . " with nbdkit-abr-plugin $version");
+        . describe_repository($run->{repository}) . " with nbdkit-abr-plugin $version")
+        if !$announced{"$$\0$run->{run_id}"}++;
     return $state;
 }
 

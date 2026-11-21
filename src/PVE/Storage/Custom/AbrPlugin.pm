@@ -69,7 +69,7 @@ sub volume_size_info {
     my ($class, $scfg, $storeid, $volname) = @_;
 
     $class->parse_volname($volname);
-    die "AltaStor restore point '$volname' has no size on the node; abr-core keeps its disk sizes\n";
+    die "AltaStor restore point '$volname' has no size on the node; AltaStor keeps its disk sizes\n";
 }
 
 # Always active, with no usage to report: the repository is reached per task.

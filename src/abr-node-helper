@@ -44,7 +44,7 @@ use Socket qw(SOCK_STREAM SOL_SOCKET SO_PEERCRED);
 use Sys::Syslog qw(openlog syslog closelog);
 use Time::Local qw(timegm);
 
-our $VERSION = '0.1.5';
+our $VERSION = '0.1.6';
 
 # Tests run the script outside SSH with ABR_NODE_HELPER_ROOT, under which every path below and the stand-ins of the
 # commands it runs are found. A client of the SSH key cannot set the variable, and under SSH it is ignored anyway.

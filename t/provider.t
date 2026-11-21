@@ -248,7 +248,13 @@ subtest 'a restore of two disks' => sub {
     restore_run('drive-efidisk0' => { size => 540672, chain => ['vm9002-efidisk0-full', 'vm9002-efidisk0-inc'] },
                 'drive-scsi0' => { size => 5368709120, chain => ['vm9002-scsi0-full'] });
 
+    # qemu-server checks the guest config through a provider object of its own before the restore.
+    @logged = ();
+    my $checker = PVE::BackupProvider::Plugin::Abr->new('PVE::Storage::Custom::AbrPlugin', {}, 'abr',
+        sub { push @logged, "$_[0]: $_[1]" });
+    is($checker->archive_get_guest_config($volname), "bios: ovmf\nscsi0: x\n", 'the guest config, to check it');
     is($provider->archive_get_guest_config($volname), "bios: ovmf\nscsi0: x\n", 'the guest config');
+    is(scalar(grep { m/^info: run \S+: restore of / } @logged), 1, 'the task log names the run once');
     is($provider->archive_get_firewall_config($volname), undef, 'no firewall config');
     is_deeply($provider->restore_vm_init($volname), { 'drive-efidisk0' => { size => 540672 },
                                                       'drive-scsi0' => { size => 5368709120 } }, 'the disk sizes');
