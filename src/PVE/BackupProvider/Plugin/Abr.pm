@@ -31,7 +31,7 @@ use PVE::BackupProvider::Plugin::Abr::RunFile qw(load_run write_result now);
 
 use base qw(PVE::BackupProvider::Plugin::Base);
 
-our $VERSION = '0.1.3';
+our $VERSION = '0.1.4';
 
 # Run and result files, and the logs of nbdkit. Tests change them.
 our $RUN_DIR = '/run/abr';
@@ -39,6 +39,8 @@ our $LOG_DIR = '/var/log/abr';
 
 # How long nbdkit may take to listen on its socket.
 our $NBDKIT_TIMEOUT = 120;
+# How long nbdkit gets to end after a restore of a disk, before it is killed. Tests shorten it.
+our $NBDKIT_STOP_GRACE = 10;
 
 # Values PVE hands over pass a pattern before they reach a command line or a result.
 my %PVE_VALUE = (
@@ -603,8 +605,13 @@ sub restore_vm_volume_cleanup {
         eval { PVE::BackupProvider::Plugin::Abr::NbdDevice::detach($restore->{device}) };
         $self->info('warn', "detaching $restore->{device} failed: $@") if $@;
     }
+    # A read that waits for a repository that does not answer keeps nbdkit from ending; it writes nothing, so it can
+    # be killed.
     kill('TERM', $restore->{pid});
-    waitpid($restore->{pid}, 0);
+    if (!ended($restore->{pid}, $NBDKIT_STOP_GRACE)) {
+        kill('KILL', $restore->{pid});
+        waitpid($restore->{pid}, 0);
+    }
     unlink("$restore->{base}.pid", "$restore->{base}.sock");
 
     my $state = $self->{'restore-states'}->{$volname} or return;

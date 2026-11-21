@@ -276,6 +276,20 @@ subtest 'a chain that does not open after nbdkit listens' => sub {
     $provider->restore_vm_cleanup($volname);
 };
 
+subtest 'nbdkit that does not end after a disk is killed' => sub {
+    local $0 = task('qmrestore', 9010);
+    local $PVE::BackupProvider::Plugin::Abr::NBDKIT_STOP_GRACE = 1;
+    restore_run('drive-scsi0' => { size => 5368709120, chain => ['stuck'] });
+    $provider->restore_vm_volume_init($volname, 'drive-scsi0', {});
+    my ($pidfile) = glob("$RUN/restore-*-drive-scsi0.pid");
+    my ($pid) = read_lines($pidfile)->[0] =~ m/^([0-9]+)$/;
+    my $started = time();
+    $provider->restore_vm_volume_cleanup($volname, 'drive-scsi0', {});
+    ok(time() - $started <= 3, 'the cleanup waits only the grace time');
+    ok(!kill(0, $pid), 'and nbdkit is gone');
+    $provider->restore_vm_cleanup($volname);
+};
+
 subtest 'restores AltaStor did not start' => sub {
     local $0 = task('qmrestore', 9011);
     restore_run('drive-scsi0' => { size => 5368709120, chain => ['vm9002-scsi0-full'] });

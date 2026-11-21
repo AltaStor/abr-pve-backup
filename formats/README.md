@@ -199,5 +199,5 @@ nbdkit -f -r -U <socket> -P <pidfile> --exit-with-parent /usr/lib/abr/nbdkit-abr
 nbd-client -u <socket> /dev/nbdN -readonly
 ```
 
-The provider returns `/dev/nbdN` as `qemu-img-path`. When the disk is done, it runs `nbd-client -d`, stops nbdkit, and
-in `restore_vm_cleanup` it releases anything PVE did not clean up.
+The provider returns `/dev/nbdN` as `qemu-img-path`. When the disk is done, it runs `nbd-client -d`, stops nbdkit,
+killing it when it has not ended within 10 s, and in `restore_vm_cleanup` it releases anything PVE did not clean up.
