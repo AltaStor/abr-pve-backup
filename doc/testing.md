@@ -1,7 +1,8 @@
 # Testing abr-pve-backup
 
-What can be tested where: the provider and the node helper without PVE, the binaries without PVE, and the whole path
-on a Proxmox VE node, by hand or through the backup server.
+What can be tested where: the provider and the node helper without PVE, the binaries without PVE, the whole path on a
+Proxmox VE node, by hand or through the backup server, and the end-to-end tests that drive the backup server against a
+test cluster.
 
 - [Unit tests](#unit-tests)
 - [The binaries](#the-binaries)
@@ -11,6 +12,7 @@ on a Proxmox VE node, by hand or through the backup server.
 - [Checking a run](#checking-a-run)
 - [The node helper's refusals](#the-node-helpers-refusals)
 - [Through the backup server](#through-the-backup-server)
+- [End-to-end tests](#end-to-end-tests)
 
 ## Unit tests
 
@@ -139,5 +141,19 @@ process on the node that is not the run's task, also one named after another VM'
 Set the cluster up as `doc/ProxmoxBackup.md` in abr-core describes, point the backup server at the package with
 `ALTASTOR_PVE_PACKAGE_PATH`, and run jobs and restores with the `abr` CLI. A lab whose SMB share is served from the
 backup server's own folder, with the backup server writing that folder as another user than the share's account,
-cannot run SMB backups this way: the session folders the backup server creates are not writable for the share's
-account. Test SMB through the provider by hand there, or give the lab a share on another machine.
+cannot run SMB backups this way as it is: the session folders the backup server creates are not writable for the
+share's account. Give the repository a folder of its own inside the share, with default ACLs for both accounts, as
+[test/pve/README.md](../test/pve/README.md#notes-on-the-lab) describes, or a share on another machine.
+
+## End-to-end tests
+
+`test/pve/` holds the end-to-end tests: Python scripts that drive the backup server through its `abr` CLI against
+the test cluster, the way an administrator would. They make test VMs from a prepared cloud image, write data inside
+them, back them up and restore them, boot what was restored and compare checksums taken inside the guest; most cases
+also break something on the way, such as a stop, a restart of the backup server or a killed tool. Each storage of the
+lab gets a case of its own. [test/pve/README.md](../test/pve/README.md) describes the setup, the cases and how a
+restore is checked:
+
+```bash
+cd test/pve && ~/abr-core/.venv/bin/python run.py --list
+```

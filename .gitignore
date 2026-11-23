@@ -1,3 +1,6 @@
 .vscode/
 *.local.md
 build/
+test/pve/lab.json
+test/pve/results/
+__pycache__/

@@ -1,0 +1,41 @@
+{
+    "_comment": "Copy to lab.json, which git ignores, and adapt. Secrets come from the environment, see README.md.",
+
+    "nodes": {
+        "as-pve9-01": "192.168.15.11",
+        "as-pve9-02": "192.168.15.12"
+    },
+    "abr_cli": "/freedatavault/abr-core-smoke/abr.sh",
+    "server": {
+        "stop": "/freedatavault/abr-core-smoke/stop-server.sh",
+        "start": "/freedatavault/abr-core-smoke/start-server.sh"
+    },
+    "inventory": "PVE-Lab",
+    "catalog": {"mongodb": "mongodb://127.0.0.1:27019", "database": "backup_db"},
+    "repositories": {
+        "s3": "Minio-PVE",
+        "s3_locked": "Minio-PVE-Lock",
+        "smb": "SMB-PVE"
+    },
+
+    "storages": {
+        "lvmthin":   {"name": "pve-01-thin-lvm",  "node": "as-pve9-01"},
+        "qcow2":     {"name": "pve-01-qcow",      "node": "as-pve9-01", "format": "qcow2"},
+        "zfs":       {"name": "pve-02-zfs",       "node": "as-pve9-02"},
+        "rbd":       {"name": "ceph-mirror-pool", "shared": true},
+        "iscsi-lvm": {"name": "iscsi-lvm-01",     "shared": true},
+        "zfs-iscsi": {"name": "iscsi-zfs-01",     "shared": true}
+    },
+
+    "image": {
+        "url": "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-genericcloud-amd64.qcow2",
+        "file": "abr-m5-debian13.qcow2",
+        "import": {"as-pve9-01": "pve-01-qcow", "as-pve9-02": "pve-02-files"},
+        "snippets": {"node": "as-pve9-01", "storage": "pve-01-qcow"}
+    },
+
+    "bridge": "cloudlan",
+    "network_probe": "192.168.15.254:53",
+    "vmids": [9500, 9599],
+    "results": "/freedatavault/abr-m5-results"
+}
