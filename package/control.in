@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: Norvitex OÜ (AltaStor.com)
 Installed-Size: @SIZE@
-Depends: @SHLIBS@, libpve-storage-perl (>= 9.0), nbdkit (>= 1.30), nbd-client, cifs-utils, util-linux, bash, kmod
+Depends: @SHLIBS@, libpve-storage-perl (>= 9.0), libpve-common-perl, nbdkit (>= 1.30), nbd-client, cifs-utils, util-linux, bash, kmod
 Section: admin
 Priority: optional
 Description: AltaStor backup provider for Proxmox VE

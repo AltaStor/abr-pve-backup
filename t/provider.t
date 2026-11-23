@@ -204,6 +204,18 @@ subtest 'a disk whose repository does not answer says why' => sub {
     $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
 };
 
+subtest 'a tool that is killed says by what' => sub {
+    local $0 = task('vzdump', 9002);
+    backup_run('drive-scsi0' => { name => 'vm9002-scsi0-killed', bitmap => 'use' });
+
+    $provider->backup_init(9002, 'qemu', 1795467997);
+    $provider->backup_vm_query_incremental(9002, { 'drive-scsi0' => $sizes{'drive-scsi0'} });
+    eval { $provider->backup_vm(9002, "bios: ovmf\n", { 'drive-scsi0' => $volumes{'drive-scsi0'} }, {}) };
+    is(read_json("$RUN/backup-9002.result.json")->{disks}->{'drive-scsi0'}->{error},
+       'abr-nbd-tool was ended by SIGKILL', 'the signal, not an exit code 0');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
+};
+
 subtest 'backups AltaStor did not start' => sub {
     local $0 = task('vzdump', 9003);
     eval { $provider->backup_init(9003, 'qemu', 1795467995) };

@@ -26,7 +26,10 @@ All notable changes to `abr-pve-backup` are recorded here.
   A disk whose writes to an SMB share were lost when its file was closed fails
   with the cause, instead of leaving a backup that does not restore. An nbdkit
   that has not ended 10 s after its disk is done, such as one whose read still
-  waits for the repository, is killed.
+  waits for the repository, is killed. The tools and nbdkit get SIGTERM when the
+  task's process dies, also when it is killed alone, so none goes on reading a
+  VM's export or writing a backup nobody registers, and a tool ended by a signal
+  says which instead of reporting exit code 0.
 - The `abr-pve-backup` package: `make binaries` builds `abr-nbd-tool` and
   `nbdkit-abr-plugin` in release mode from the submodule, and `make deb` puts
   the package together with `dpkg-deb`: the Perl modules, the binaries in

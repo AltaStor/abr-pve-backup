@@ -3,12 +3,14 @@
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
 # Processes: a secret reaches a child on a pipe exactly as given, input reaches its standard input, jobs run side by
-# side up to the limit with every line passed on, and a failed job stops the rest.
+# side up to the limit with every line passed on, a failed job stops the rest, and a child ends when the process that
+# started it is killed.
 
 use strict;
 use warnings;
 
 use Test::More;
+use POSIX ();
 use Time::HiRes qw(time);
 
 use PVE::BackupProvider::Plugin::Abr::Process qw(secret_pipe spawn run_jobs);
@@ -153,6 +155,31 @@ subtest 'a job that ignores the stop' => sub {
     my $seen = stopped(sub { kill('TERM', $_[0], $$) }, 'trap "" TERM; echo ready; sleep 30');
     is($seen->{status} & 127, 9, 'is killed');
     ok($seen->{took} < 10, sprintf('after the kill time (%.1f s)', $seen->{took}));
+};
+
+subtest 'a child ends when the task is killed alone' => sub {
+    # A stand-in for the task's process starts a job that would run for a minute, tells its PID, and is killed with
+    # SIGKILL, which reaches neither the job nor its process group.
+    pipe(my $reader, my $writer) or die "pipe: $!";
+    my $task = fork() // die "fork: $!";
+    if (!$task) {
+        close($reader);
+        my $job = spawn(cmd => ['/bin/sh', '-c', 'trap "exit 143" TERM; sleep 60 & wait'], log => '/dev/null');
+        print {$writer} "$job->{pid}\n";
+        close($writer);
+        sleep(60);
+        POSIX::_exit(0);
+    }
+    close($writer);
+    my ($child) = (scalar(<$reader>) // '') =~ m/^(\d+)$/;
+    ok($child, 'the job started');
+    kill('KILL', $task);
+    waitpid($task, 0);
+    my $deadline = time() + 10;
+    while (kill(0, $child) && time() < $deadline) {
+        select(undef, undef, undef, 0.1);
+    }
+    ok(!kill(0, $child), 'the job has ended');
 };
 
 subtest 'output to a file' => sub {

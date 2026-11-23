@@ -6,7 +6,9 @@ package PVE::BackupProvider::Plugin::Abr::Process;
 # The processes the provider starts: secrets reach them on pipes rather than on command lines, and the tools of one
 # backup run side by side with their output passed on line by line.
 #
-# Children stay in the task's process group, so stopping the task stops them too.
+# Children stay in the task's process group, so stopping the task stops them too. They also get SIGTERM when the
+# task's process itself dies, killed with SIGKILL alone for example, so that no tool keeps reading a VM's export or
+# writing a backup that nobody registers.
 
 use strict;
 use warnings;
@@ -14,8 +16,10 @@ use warnings;
 use Exporter qw(import);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
 use IO::Select;
-use POSIX qw(WNOHANG);
+use POSIX qw(SIGTERM WNOHANG);
 use Time::HiRes qw(time);
+
+use PVE::Syscall;
 
 our @EXPORT_OK = qw(secret_pipe spawn run_jobs);
 
@@ -26,6 +30,18 @@ our $STOP_KILL = 60;
 
 # How long the output of a job that has ended is read, for what a child it left behind still writes.
 our $OUTPUT_WAIT = 2;
+
+# prctl's option that sends the calling process a signal when its parent dies; a stable value of the Linux ABI.
+my $PR_SET_PDEATHSIG = 1;
+
+# Asks for SIGTERM when the parent dies, in a child just before it runs its command; the setting survives exec. A
+# parent that died before the request is no longer the parent, and the child ends at once.
+sub end_with_parent {
+    my ($parent) = @_;
+
+    syscall(PVE::Syscall::prctl, $PR_SET_PDEATHSIG, SIGTERM) == 0 or die "prctl: $!\n";
+    POSIX::_exit(1) if getppid() != $parent;
+}
 
 # A pipe that holds one secret, for a child to read from a descriptor it inherits. Returns the read end, which the
 # caller closes once the child has started, and its descriptor number. Nothing is added to the secret: mount.cifs
@@ -63,9 +79,11 @@ sub spawn {
         pipe($error_reader, $error_writer) or die "cannot create a pipe: $!\n";
     }
 
+    my $parent = $$;
     my $pid = fork() // die "cannot fork: $!\n";
     if (!$pid) {
         eval {
+            end_with_parent($parent);
             if ($input_reader) {
                 open(STDIN, '<&', $input_reader) or die "stdin: $!\n";
             } else {

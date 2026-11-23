@@ -16,6 +16,7 @@ package PVE::BackupProvider::Plugin::Abr;
 use strict;
 use warnings;
 
+use Config;
 use File::Copy qw(copy);
 use File::Path qw(make_path);
 use JSON::PP;
@@ -31,7 +32,7 @@ use PVE::BackupProvider::Plugin::Abr::RunFile qw(load_run write_result now);
 
 use base qw(PVE::BackupProvider::Plugin::Base);
 
-our $VERSION = '0.1.6';
+our $VERSION = '0.1.7';
 
 # Run and result files, and the logs of nbdkit. Tests change them.
 our $RUN_DIR = '/run/abr';
@@ -88,6 +89,17 @@ sub info {
 
 sub provider_name {
     return 'AltaStor';
+}
+
+# How a process ended, from its wait status: with an exit code, or by a signal, which leaves no exit code.
+sub how_ended {
+    my ($name, $status) = @_;
+
+    return "$name ended by a signal" if !defined($status);
+    my $signal = $status & 127;
+    return "$name ended with exit code " . ($status >> 8) if !$signal;
+    my $signame = (split(' ', $Config{sig_name}))[$signal];
+    return "$name was ended by " . ($signame ? "SIG$signame" : "signal $signal");
 }
 
 sub describe_repository {
@@ -268,14 +280,14 @@ sub tool_done {
         $self->info('warn', "$device: $disk->{error}");
     } else {
         my $repository = $state->{run}->{repository};
-        my $code = defined($status) ? $status >> 8 : undef;
+        my $code = defined($status) && !($status & 127) ? $status >> 8 : undef;
         # The tool's last lines on standard error say why it ended, also when it was interrupted and its result says
         # no more than "command failed". The first of them is often the cause, such as a repository that does not
         # answer, and the last what failed with it.
         my @said = map { s/^Error: //r } @{ $job->{errors} // [] };
         my $said = @said ? join('; ', @said > 3 ? @said[-3 .. -1] : @said) : undef;
         my $reason = $error // $said // (ref($tool) eq 'HASH' ? $tool->{error} : undef)
-            // (defined($code) ? "abr-nbd-tool ended with exit code $code" : 'abr-nbd-tool ended by a signal');
+            // how_ended('abr-nbd-tool', $status);
         chomp($reason);
         $reason = "mounting $repository->{smb}->{share} failed: " . ($job->{errors}->[-1] // 'no reason given')
             if $repository->{smb} && defined($code)
@@ -503,11 +515,11 @@ sub nbdkit_failure {
         @errors = map { s/^nbdkit: (?:[a-z]+\[[0-9]+\]: )?error: //r } grep { m/error:/ } map { chomp; $_ } <$fh>;
         close($fh);
     }
-    my $code = $status >> 8;
+    my $code = ($status & 127) ? undef : $status >> 8;
     return "mounting $repository->{smb}->{share} failed: " . ($errors[-1] // 'no reason given')
-        if $repository->{smb} && $code == $PVE::BackupProvider::Plugin::Abr::Command::MOUNT_FAILED;
+        if $repository->{smb} && defined($code) && $code == $PVE::BackupProvider::Plugin::Abr::Command::MOUNT_FAILED;
     return join('; ', @errors[-3 .. -1]) if @errors > 3;
-    return @errors ? join('; ', @errors) : "nbdkit ended with exit status $code";
+    return @errors ? join('; ', @errors) : how_ended('nbdkit', $status);
 }
 
 # Whether nbdkit ended; waits up to a few seconds for it to.
