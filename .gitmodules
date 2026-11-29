@@ -1,4 +1,4 @@
 [submodule "abr-disk-tools"]
 	path = abr-disk-tools
 	url = https://github.com/AltaStor/abr-disk-tools.git
-	branch = nbd
+	branch = main
