@@ -75,9 +75,10 @@ The package installs:
   once;
 - the copyright, the third-party notices and their licences in `/usr/share/doc/abr-pve-backup`.
 
-It depends on nbdkit, nbd-client and cifs-utils from Debian, and on PVE 9's storage library. Installing it loads the
-`nbd` module and reloads PVE's daemons (pvedaemon, pveproxy, pvestatd, pvescheduler), which load the storage plugin
-when they start; running tasks go on. Every node of a cluster needs the package before an "abr" storage is added, and
+It depends on nbdkit, nbd-client and cifs-utils from Debian, and on PVE 9's pve-manager and storage library.
+Installing it loads the `nbd` module. PVE's daemons (pvedaemon, pveproxy, pvestatd, pvescheduler) load the storage
+plugin when pve-manager's trigger on `/usr/share/perl5/PVE` reloads them once dpkg is done, as for any package that
+puts files there; running tasks go on. Every node of a cluster needs the package before an "abr" storage is added, and
 the storage has to go before the package does, or PVE warns about the unknown storage type on every command.
 
 The binaries link the AWS SDK, OpenSSL, curl and zlib statically, as vcpkg builds them, so a security fix in one of
