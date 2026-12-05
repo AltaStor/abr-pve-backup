@@ -111,6 +111,7 @@ subtest 'version and the request' => sub {
     require PVE::BackupProvider::Plugin::Abr;
     is($version->{helper}, $PVE::BackupProvider::Plugin::Abr::VERSION, 'the helper has the package\'s version');
     is($version->{package}, undef, 'no package yet');
+    is($version->{architecture}, 'amd64', 'the node\'s architecture, which abr-core picks the package by');
 
     local $ENV{SSH_ORIGINAL_COMMAND} = '/usr/bin/perl -T /etc/pve/priv/abr-node-helper version';
     my ($code, $stdout) = helper(undef);

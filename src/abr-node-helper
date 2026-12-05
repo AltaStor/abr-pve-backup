@@ -15,7 +15,7 @@
 #
 # It does only what abr-core needs once a cluster is set up, each request checked by name, path, size and format:
 #
-#   version                  the helper's version and the installed package's
+#   version                  the helper's version, the installed package's and the node's Debian architecture
 #   package-status VERSION   whether the installed package is VERSION or newer
 #   install-package          installs the abr-pve-backup package that comes on standard input
 #   put-run NAME             writes a run file from standard input to /run/abr
@@ -171,6 +171,13 @@ sub output_of {
 sub installed_version {
     my $status = output_of('dpkg-query', '-W', '-f', '${Status} ${Version}', $PACKAGE) // '';
     return $status =~ m/^install ok installed ($DEB_VERSION)$/ ? $1 : undef;
+}
+
+# The node's Debian architecture, such as amd64: abr-core picks the package for it, and only that one is installed.
+sub node_architecture {
+    my $architecture = output_of('dpkg', '--print-architecture') // '';
+    chomp($architecture);
+    return $architecture;
 }
 
 sub ensure_run_dir {
@@ -407,8 +414,7 @@ sub install_package {
     my $fields = output_of('dpkg-deb', '-f', $file, 'Package', 'Architecture', 'Version')
         // refuse('standard input is not a Debian package');
     my %field = $fields =~ m/^([A-Za-z]+): (.*)$/mg;
-    my $architecture = output_of('dpkg', '--print-architecture') // '';
-    chomp($architecture);
+    my $architecture = node_architecture();
     refuse("the package is " . ($field{Package} // 'unnamed') . ", not $PACKAGE") if ($field{Package} // '') ne $PACKAGE;
     refuse("the package is for " . ($field{Architecture} // 'no architecture') . ", this node is $architecture")
         if ($field{Architecture} // '') ne $architecture;
@@ -532,6 +538,7 @@ my %commands = (
         answer({
             helper => $VERSION,
             package => installed_version(),
+            architecture => node_architecture(),
             restricted => defined($ENV{SSH_ORIGINAL_COMMAND}) ? JSON::PP::true : JSON::PP::false,
         });
     },
