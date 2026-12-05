@@ -585,7 +585,9 @@ sub serve_disk {
         select(undef, undef, undef, 0.1);
     }
 
-    my $nbd = eval { PVE::BackupProvider::Plugin::Abr::NbdDevice::attach("$base.sock") };
+    my ($run_name) = $run->{file} =~ m{([^/]+)\.json$};
+    my $owner = { run => $run_name, upid => $run->{task}->{upid}, pidfile => "$base.pid" };
+    my $nbd = eval { PVE::BackupProvider::Plugin::Abr::NbdDevice::attach("$base.sock", $owner) };
     if (my $attach_error = $@) {
         $failed->() if ended($restore->{pid}, 3);
         die $attach_error;

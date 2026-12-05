@@ -136,6 +136,10 @@ How abr-core reads it:
 - **Restore:** the task's exit status alone tells whether the restore succeeded, since PVE does not tell the provider
   whether a disk's copy succeeded. The result adds which disks were served and the provider's own errors. A restore
   that ended before all disks were served reports `error`.
+- **Restore task killed:** a result whose disks are still `serving` after the task ended means the task died before
+  the provider could release them. Before abr-core deletes the files of a restore that did not succeed, it has the
+  helper release what such a task left (`clean-restore`): the run's NBD devices, their nbdkit, and the lock `create`
+  of the target VM.
 - **Failed restore to a new VMID:** abr-core destroys the target VM afterwards. PVE leaves an empty VM config behind
   ("VM state is NOT cleaned up"), even when the provider refused the restore file. A refused restore with `force`
   leaves the existing VM untouched, because the provider refuses before PVE deletes anything.
@@ -208,3 +212,14 @@ nbd-client -u <socket> /dev/nbdN -readonly
 
 The provider returns `/dev/nbdN` as `qemu-img-path`. When the disk is done, it runs `nbd-client -d`, stops nbdkit,
 killing it when it has not ended within 10 s, and in `restore_vm_cleanup` it releases anything PVE did not clean up.
+While a device is attached, `/run/abr/nbd/nbdN.json` names its owner, so that abr-node-helper's `clean-restore` can
+release it when the task is killed before it detaches the device:
+
+```json
+{"device": "/dev/nbd0", "run": "restore-9002-1795467995", "upid": "UPID:node1:...:qmrestore:9010:abr@pve!...:",
+ "socket": "/run/abr/restore-1001035-drive-scsi0.sock", "pidfile": "/run/abr/restore-1001035-drive-scsi0.pid",
+ "nbd_pid": 1001040}
+```
+
+`nbd_pid` is the process the kernel names in `/sys/block/nbdN/pid` once the device is attached; it is null while
+`nbd-client` runs.

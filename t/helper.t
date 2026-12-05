@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
-# abr-node-helper, run under a scratch root with stand-ins for dpkg, apt-get and pveum: each command does what it
-# should with valid requests and refuses the rest, and a run's secrets go only to the task the run file names.
+# abr-node-helper, run under a scratch root with stand-ins for dpkg, apt-get, pveum, nbd-client and qm: each command
+# does what it should with valid requests and refuses the rest, a run's secrets go only to the task the run file names,
+# and what a killed restore leaves is released only once its task is gone.
 
 use strict;
 use warnings;
@@ -223,6 +224,128 @@ subtest 'updating the helper' => sub {
         is(read_text("$ROOT/etc/pve/priv/abr-node-helper"), $newer, 'and the helper stays');
     }
     ok(!-e "$ROOT/etc/pve/priv/abr-node-helper.candidate", 'no candidate left behind');
+};
+
+# ---- what a killed restore leaves -----------------------------------------------------------------------------------
+
+# A process as /proc shows it under the scratch root.
+sub fake_process {
+    my ($pid, @arguments) = @_;
+    write_text("$ROOT/proc/$pid/cmdline", join('', map { "$_\0" } @arguments));
+}
+
+sub restore_upid {
+    my ($pid, $vmid, $type) = @_;
+    return sprintf('UPID:%s:%08X:04B3AF5C:6AFF3AAC:%s:%d:%s:', $NODE, $pid, $type // 'qmrestore', $vmid, $USER);
+}
+
+subtest 'what a killed restore leaves is released once its task is gone' => sub {
+    # nbd-client detaches by removing the device's pid from the scratch sysfs, except for a device listed in nbd-stuck,
+    # and one listed in nbd-held, which a process keeps open; qm logs what it is asked and unlocks by dropping the
+    # lock line.
+    write_text("$ROOT/bin/nbd-client", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+[ "$1" = -d ] || exit 2
+name=${2#/dev/}
+grep -qx "$name" "$root/nbd-stuck" 2>/dev/null && { echo "Error: Device busy" >&2; exit 1; }
+grep -qx "$name" "$root/nbd-held" 2>/dev/null && exit 0
+rm -f "$root/sys/block/$name/pid"
+EOF
+    write_text("$ROOT/bin/qm", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+echo "qm $*" >> "$root/qm.log"
+[ "$1" = unlock ] && sed -i '/^lock:/d' "$root/etc/pve/qemu-server/$2.conf"
+exit 0
+EOF
+    write_text("$ROOT/nbd-stuck", "nbd4\n");
+    write_text("$ROOT/nbd-held", "nbd6\n");
+
+    my $base = 'restore-9003-1795468000';
+    my $dead = restore_upid(0x3FFFFFF0, 9030);
+    my $live = restore_upid(0x3FFFFFF1, 9031);
+    fake_process(0x3FFFFFF1, "task $live");
+    write_text("$ROOT/run/abr/$base.json", encode_json({ format => 'abr-pve-run', kind => 'restore',
+                                                         target_vmid => 9030 }), 0600);
+
+    # nbd0's nbdkit still runs, stuck on a repository that does not answer.
+    my $socket = "$ROOT/run/abr/restore-1048560-drive-scsi0.sock";
+    (my $pidfile = $socket) =~ s/\.sock$/.pid/;
+    my $nbdkit = fork() // die "fork: $!";
+    if (!$nbdkit) {
+        exec('/bin/sleep', '30') or POSIX::_exit(127);
+    }
+    fake_process($nbdkit, 'nbdkit', '-f', '-r', '-U', $socket, '-P', $pidfile, '--exit-with-parent');
+    write_text($socket, '');
+    write_text($pidfile, "$nbdkit\n");
+
+    # The devices: the task's own, one attached anew by someone else, one of a task that still runs, one of another
+    # run, one that does not detach, one whose task was killed while nbd-client ran, and one a process holds open.
+    my %devices = (
+        nbd0 => [$base, $dead, 4100, 4100, $socket, $pidfile],
+        nbd1 => [$base, $dead, 4101, 5001],
+        nbd2 => [$base, $live, 4102, 4102],
+        nbd3 => ['restore-9004-1795468000', restore_upid(0x3FFFFFF2, 9040), 4103, 4103],
+        nbd4 => [$base, $dead, 4104, 4104],
+        nbd5 => [$base, $dead, undef, 4105],
+        nbd6 => [$base, $dead, 4106, 4106],
+    );
+    for my $name (sort keys %devices) {
+        my ($run, $upid, $recorded, $attached, $nbd_socket, $nbd_pidfile) = @{ $devices{$name} };
+        write_text("$ROOT/run/abr/nbd/$name.json", encode_json({
+            device => "/dev/$name", run => $run, upid => $upid, nbd_pid => $recorded,
+            socket => $nbd_socket // "$ROOT/run/abr/restore-1-drive-$name.sock",
+            pidfile => $nbd_pidfile // "$ROOT/run/abr/restore-1-drive-$name.pid" }), 0600);
+        write_text("$ROOT/sys/block/$name/pid", "$attached\n");
+    }
+    write_text("$ROOT/etc/pve/qemu-server/9030.conf", "lock: create\nmemory: 128\n[PENDING]\nmeta: uid=x\n");
+
+    my $answer = answer_of(undef, 'clean-restore', $base);
+    is_deeply($answer->{devices}->{released}, ['/dev/nbd0', '/dev/nbd5'],
+              'the devices the task attached are released, also one it attached as it was killed');
+    is_deeply($answer->{devices}->{kept}, {
+        '/dev/nbd2' => "task $live still runs",
+        '/dev/nbd4' => 'nbd-client -d failed with exit code 1',
+        '/dev/nbd6' => 'a process still holds it open 1 s after nbd-client -d',
+    }, 'one of a task that still runs, one that does not detach and one held open are kept, with the reason');
+    ok(!-e "$ROOT/sys/block/nbd0/pid" && !-e "$ROOT/sys/block/nbd5/pid", 'detached');
+    is(read_text("$ROOT/sys/block/nbd1/pid"), "5001\n", 'a device attached anew since is left alone');
+    ok(!-e "$ROOT/run/abr/nbd/nbd1.json", 'and its old record goes');
+    ok(-e "$ROOT/sys/block/nbd3/pid" && -e "$ROOT/run/abr/nbd/nbd3.json", 'another run\'s device is not touched');
+    ok(!grep({ !-e "$ROOT/run/abr/nbd/$_.json" } qw(nbd2 nbd4 nbd6)), 'the kept devices keep their records');
+    waitpid($nbdkit, 0);
+    is($? & 127, 9, 'the nbdkit that still ran is killed');
+    ok(!-e $socket && !-e $pidfile, 'and its socket and pidfile are gone');
+
+    is_deeply($answer->{vm}, { vmid => '9030', lock => 'create', unlocked => JSON::PP::true, kept => undef },
+              'the VM the task left locked is unlocked');
+    is(read_text("$ROOT/qm.log"), "qm unlock 9030\n", 'with qm unlock');
+    is(read_text("$ROOT/etc/pve/qemu-server/9030.conf"), "memory: 128\n[PENDING]\nmeta: uid=x\n", 'the lock is gone');
+
+    unlink("$ROOT/qm.log");
+    write_text("$ROOT/etc/pve/qemu-server/9030.conf", "lock: create\nmemory: 128\n");
+    my $other = restore_upid(0x3FFFFFF3, 9030, 'qmdestroy');
+    fake_process(0x3FFFFFF3, "task $other");
+    $answer = answer_of(undef, 'clean-restore', $base);
+    is($answer->{vm}->{kept}, "task $other still works on it", 'a VM another task works on keeps its lock');
+    unlink("$ROOT/proc/" . 0x3FFFFFF3 . "/cmdline");
+    write_text("$ROOT/etc/pve/qemu-server/9030.conf", "lock: backup\nmemory: 128\n");
+    $answer = answer_of(undef, 'clean-restore', $base);
+    is($answer->{vm}->{kept}, 'a restore leaves the lock create only, not backup', 'so does one locked otherwise');
+    ok(!-e "$ROOT/qm.log", 'and qm is not asked');
+
+    # Once the provider has removed the run file, the result file names the VM.
+    unlink("$ROOT/run/abr/$base.json");
+    write_text("$ROOT/run/abr/$base.result.json", encode_json({ format => 'abr-pve-result', target_vmid => 9030 }));
+    write_text("$ROOT/etc/pve/qemu-server/9030.conf", "lock: create\nmemory: 128\n");
+    is(answer_of(undef, 'clean-restore', $base)->{vm}->{unlocked}, JSON::PP::true, 'by the result file');
+    unlink("$ROOT/run/abr/$base.result.json");
+    is(answer_of(undef, 'clean-restore', $base)->{vm}, undef, 'and without either no VM is named');
+
+    for my $name ('backup-9003', '../restore-9003-1795468000', 'restore-9003') {
+        is((helper(undef, 'clean-restore', $name))[0], 2, "$name is refused");
+    }
 };
 
 # ---- the secrets of a run -------------------------------------------------------------------------------------------

@@ -3,8 +3,8 @@
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
 # Test stand-in for nbd-client: attaches a device by writing its pid and size into the test's sysfs, and detaches it
-# with -d. A device listed in $ABR_TEST_DIR/nbd-taken is claimed by another NBD user just before, and one listed in
-# nbd-broken fails without being claimed.
+# with -d. A device listed in $ABR_TEST_DIR/nbd-taken is claimed by another NBD user just before, one listed in
+# nbd-broken fails without being claimed, and one listed in nbd-stuck does not detach.
 use strict;
 use warnings;
 
@@ -17,6 +17,10 @@ my $listed = sub {
     return grep { m/^\Q$name\E$/ } map { chomp; $_ } <$fh>;
 };
 if ($detach) {
+    if ($listed->('nbd-stuck')) {
+        print STDERR "Error: Device busy\n";
+        exit 1;
+    }
     unlink("$sysfs/$name/pid");
     exit 0;
 }

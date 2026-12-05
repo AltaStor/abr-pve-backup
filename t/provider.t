@@ -242,14 +242,15 @@ sub restore_run {
 }
 
 my $volname = 'backup/9002/qemu-1795467995';
-my (@attached, @detached);
+my (@attached, @owners, @detached);
 {
     no warnings 'redefine';
     # nbd-client connects to the socket, which fails once nbdkit has stopped listening.
     *PVE::BackupProvider::Plugin::Abr::NbdDevice::attach = sub {
-        my ($socket) = @_;
+        my ($socket, $owner) = @_;
         IO::Socket::UNIX->new(Type => SOCK_STREAM(), Peer => $socket) or die "nbd-client: cannot connect to $socket\n";
         push @attached, $socket;
+        push @owners, $owner;
         return '/dev/nbd7';
     };
     *PVE::BackupProvider::Plugin::Abr::NbdDevice::detach = sub { push @detached, $_[0] };
@@ -283,6 +284,10 @@ subtest 'a restore of two disks' => sub {
     my $result = read_json("$RUN/restore-9002-1795467995.result.json");
     is($result->{disks}->{'drive-efidisk0'}->{status}, 'serving', 'serving');
     is($result->{disks}->{'drive-efidisk0'}->{nbd_device}, '/dev/nbd7', 'on the device');
+    (my $pidfile = $attached[0]) =~ s/\.sock$/.pid/;
+    is_deeply($owners[0], { run => 'restore-9002-1795467995', upid => task('qmrestore', 9010) =~ s/^task //r,
+                            pidfile => $pidfile },
+              'whose record names the run, the task and nbdkit\'s pidfile');
 
     $provider->restore_vm_volume_cleanup($volname, 'drive-efidisk0', {});
     is_deeply(\@detached, ['/dev/nbd7'], 'the device is detached');

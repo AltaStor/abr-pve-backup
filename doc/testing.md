@@ -30,10 +30,10 @@ only. Stand-ins for PVE's modules live in `t/lib`, and stand-ins for `abr-nbd-to
 | `run_file.t` | Run and result files: every check of the schema, expiry, owner and mode, the examples in `formats/` |
 | `command.t` | The command lines of `abr-nbd-tool`, nbdkit and the SMB mount wrapper; no secret on any of them |
 | `process.t` | Secrets on pipes, several tools at once, a failed tool stopping the others, a stopped task |
-| `nbd_device.t` | Choosing a free kernel NBD device under a lock, and the next one when another user takes it |
+| `nbd_device.t` | Choosing a free kernel NBD device under a lock, the next one when another user takes it, and the device's record |
 | `provider.t` | Backups and restores in the order vzdump and qmrestore call the provider, with failures and refusals |
 | `storage_plugin.t` | The `abr` storage's methods |
-| `helper.t` | `abr-node-helper` under a scratch root: each command, its refusals, and the secrets of a run going to its task alone |
+| `helper.t` | `abr-node-helper` under a scratch root: each command, its refusals, the secrets of a run going to its task alone, and what a killed restore leaves |
 
 ## The binaries
 

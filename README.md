@@ -34,7 +34,7 @@ src/PVE/BackupProvider/Plugin/Abr/
                   RunFile.pm    reads and checks run files, writes result files
                   Command.pm    the command lines of abr-nbd-tool, nbdkit and the SMB mount wrapper
                   Process.pm    secrets on pipes, and several tools at once with their output passed on
-                  NbdDevice.pm  free kernel NBD devices for restores
+                  NbdDevice.pm  free kernel NBD devices for restores, each with a record of its owner while attached
 src/abr-node-helper
                   the node helper: the only command abr-core's SSH key runs on a node
 formats/          the run and result files: JSON schemas, examples and the format description
@@ -107,6 +107,7 @@ later, so the key can install the package there. The package carries the copy ab
 | `put-run NAME` | Writes the run file on standard input to `/run/abr/NAME`, mode 0600, by a rename |
 | `get-result NAME` | Prints `/run/abr/NAME`, a result file; exit code 3 when there is none |
 | `remove-run BASE` | Removes `BASE.json`, `BASE.result.json` and `BASE.log` |
+| `clean-restore BASE` | Releases what the restore's task left behind when it was killed, see below |
 | `hand-secrets BASE` | Keeps the run's secrets and hands them once to its task, see below |
 | `nbd-devices` | `nbds_max` of the `nbd` module and how many devices are in use |
 | `cluster-info` | `/etc/pve/.members`, each member's `ssh_known_hosts` and `pveproxy-ssl.pem`, the root CA, the node's public SSH host keys |
@@ -130,6 +131,17 @@ it asks for the run's ID. Anyone else gets nothing and the offer stands. After t
 file's `expires`, removing the socket either way. The task keeps the secrets in memory for as long as it runs, because
 a restore reads its restore file in two provider objects: qemu-server makes one to check the guest config and another
 to restore the disks.
+
+**What a killed restore leaves.** A restore task killed outright, by the OOM killer or `kill -9`, runs none of the
+provider's cleanup: its NBD devices stay attached to an nbdkit that is gone, and its VM stays locked `create`, which
+abr-core's token cannot remove, since only root may skip a lock. The provider therefore records each device it
+attaches in `/run/abr/nbd/nbdN.json`, under the lock it picks devices with, before `nbd-client` runs: the run, the
+task's UPID, nbdkit's socket and pidfile, and the process the kernel names for the device once it is attached. After a
+restore that did not succeed, abr-core runs `clean-restore BASE`. Under the same lock the helper detaches each device
+of the run whose task no longer runs, provided the kernel still names the recorded process for it, so that a device
+attached anew since is left alone. It kills an nbdkit of the run that still runs and removes its socket and pidfile.
+Then it runs `qm unlock` on the run's VM if it is locked `create` and no task works on it, and abr-core removes the
+VM or puts its configuration back. The answer names what was released and what was kept, and why.
 
 **Updates.** abr-core compares the helper in its package with the one in `/etc/pve` before each run and runs
 `update-helper` with a newer one. A command that is running keeps its code, since Perl compiles the script when it

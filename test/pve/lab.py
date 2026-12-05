@@ -126,12 +126,13 @@ class Node:
 
     def leftovers(self):
         """What a run must not leave behind on the node: attached NBD devices, nbdkit and abr-nbd-tool processes,
-        SMB mounts in any mount namespace, and files in /run/abr other than the lock and the mount folder."""
+        SMB mounts in any mount namespace, files in /run/abr other than the lock and the folders of mounts and device
+        records, and records of attached devices."""
         out = self.sh("for f in /sys/block/nbd*/pid; do [ -e $f ] && echo device ${f%/pid}; done; "
                       "pgrep -a -x nbdkit | sed 's/^/process /'; pgrep -a -x abr-nbd-tool | "
                       "sed 's/^/process /'; grep -l ' cifs ' /proc/[0-9]*/mountinfo 2>/dev/null | "
-                      "sed 's/^/mount /'; ls -A /run/abr 2>/dev/null | grep -v -x -e mnt -e nbd-devices.lock | "
-                      "sed 's/^/file /'; true", quiet=True)
+                      "sed 's/^/mount /'; ls -A /run/abr 2>/dev/null | grep -v -x -e mnt -e nbd -e nbd-devices.lock | "
+                      "sed 's/^/file /'; ls -A /run/abr/nbd 2>/dev/null | sed 's/^/record /'; true", quiet=True)
         return [line for line in out.splitlines() if line.strip()]
 
     def sh(self, command, **kwargs):

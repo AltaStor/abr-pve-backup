@@ -107,7 +107,7 @@ A test VM has a system disk from the image and a data disk of 1 GiB or more, bot
 | control | `control-package-upgrade` | A node with an older package is upgraded before a backup |
 | control, smb | `control-tool-killed` | abr-nbd-tool killed during an incremental to SMB leaves no mount; the next backup holds every change |
 | control | `control-provider-killed` | The vzdump task killed during an incremental leaves no device, process or mount; once an admin unlocks and restarts the VM, the next backup is a full that holds every change |
-| control, restore | `control-restore-killed` | The restore task killed while PVE copies a disk must leave no device, socket or VM; it fails until the node helper removes what a killed restore leaves, and removes it itself as root |
+| control, restore | `control-restore-killed` | The restore task killed while PVE copies a disk leaves no device, socket, record or VM: the node helper releases the device and unlocks the VM, which the backup server removes; whatever is left the case removes itself as root, so the lab stays usable |
 | control | `control-revoked-token` | A removed API token fails runs clearly; a new setup repairs it |
 | control, migrate | `control-ha-migration` | A VM under HA migrated by the HA manager; the next backup holds every change |
 | control | `control-no-agent` | A guest whose agent does not answer is backed up crash consistent |

@@ -37,3 +37,11 @@ All notable changes to `abr-pve-backup` are recorded here.
   16, and the copyright with the notices and licences of what the binaries
   contain. Installing it loads the `nbd` module, again with the new device count
   when no device is in use, and reloads PVE's daemons.
+
+### Fixed
+
+- A restore whose task is killed outright no longer leaves its kernel NBD
+  device attached and its VM locked `create` for good. The provider records
+  each device it attaches in `/run/abr/nbd`, and abr-node-helper's new
+  `clean-restore` command detaches the devices of a run whose task is gone,
+  stops its nbdkit, and unlocks the VM, which abr-core then removes.
