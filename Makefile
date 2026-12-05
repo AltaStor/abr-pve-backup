@@ -13,15 +13,16 @@
 
 # The package's version: VERSION, then the build number and the commit of this repository, like 1.0.8+26.g0b90063.
 # The build number counts the commits, so each commit makes a newer version, which abr-core installs on the nodes, and
-# a rebuild of one commit makes the same version, which it leaves alone. Changes not committed add the time of the
-# build, .dirty20261205153000, so that each such build is newer still. Installing writes the version into the provider
+# a rebuild of one commit makes the same version, which it leaves alone. Changes to tracked files not committed add the
+# time of the build, .dirty20261205153000, so that each such build is newer still. Untracked files do not count: a
+# package build lays its own debian/ over a copy of the checkout. Installing writes the version into the provider
 # and the node helper, whose copies in the source tree say 0.0.0. A version on make's command line is taken as it is,
 # for a build system without the history. The binaries carry VERSION and the abr-disk-tools commit they come from.
 BASE_VERSION := $(shell cat VERSION)
 ifneq ($(origin VERSION),command line)
 BUILD_NUMBER := $(shell git rev-list --count HEAD 2>/dev/null)
 COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
-DIRTY := $(if $(shell git status --porcelain 2>/dev/null),.dirty$(shell date -u +%Y%m%d%H%M%S))
+DIRTY := $(if $(shell git status --porcelain --untracked-files=no 2>/dev/null),.dirty$(shell date -u +%Y%m%d%H%M%S))
 VERSION := $(BASE_VERSION)+$(BUILD_NUMBER).g$(COMMIT)$(DIRTY)
 endif
 SHALLOW := $(shell git rev-parse --is-shallow-repository 2>/dev/null)
