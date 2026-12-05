@@ -152,6 +152,9 @@ sub load_repository {
             access_key => value($data, 'repository.s3.access_key', 'access_key', 1),
             path_style => flag($data, 'repository.s3.path_style', 0),
             verify_tls => flag($data, 'repository.s3.verify_tls', 1),
+            # How nbdkit-abr-plugin reads a restore's chains; without them it uses its own defaults for S3.
+            read_threads => integer($data, 'repository.s3.read_threads', 0, 64, 1),
+            read_ahead => integer($data, 'repository.s3.read_ahead', 0, 256, 1),
         };
         return $repository;
     }

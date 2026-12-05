@@ -88,6 +88,11 @@ subtest 'nbdkit for a restore' => sub {
         'secret-key=-6', 'path-style=true', 'verify-tls=false',
     ], 'S3, with both keys from descriptors');
 
+    my $tuned = { %$s3, repository => { %{ $s3->{repository} },
+                                        s3 => { %{ $s3->{repository}->{s3} }, read_threads => 8, read_ahead => 16 } } };
+    $cmd = nbdkit_command($tuned, socket => '/run/abr/r.sock', pidfile => '/run/abr/r.pid', chain => ['full']);
+    is_deeply([@$cmd[-2, -1]], ['threads=8', 'read-ahead=16'], 'S3, with the threads and read-ahead of the run file');
+
     $cmd = nbdkit_command($smb, socket => '/run/abr/r.sock', pidfile => '/run/abr/r.pid', chain => ['full']);
     is(line([@$cmd[9 .. $#$cmd]]), 'folder=/run/abr/mnt/abr/repo chain=full', 'SMB: the folder under the mount');
 };

@@ -98,7 +98,7 @@ subtest 'the restore example: S3 repository and chains' => sub {
     is_deeply($run->{repository}, {
         mode => 's3', folder => 'abr-backups', path => 'pve/9002',
         s3 => { endpoint => 'https://s3.example.com:9000', region => 'us-east-1', access_key => 'ABRPVEACCESSKEY',
-                path_style => 1, verify_tls => 1 },
+                path_style => 1, verify_tls => 1, read_threads => 8, read_ahead => 16 },
     }, 'repository');
     is_deeply($run->{disks}->{'drive-efidisk0'}->{chain},
               ['20261116T210000/vm9002-efidisk0', '20261117T210000/vm9002-efidisk0'],
@@ -191,6 +191,12 @@ subtest 'values' => sub {
             'backup', qr/repository\.path must be a single value/);
     refused('compression out of range', changed($backup, sub { $_[0]->{options}->{compression} = 23 }), 'backup',
             qr/options\.compression is out of range/);
+    refused('more read threads than the plugin takes',
+            changed($restore, sub { $_[0]->{repository}->{s3}->{read_threads} = 65 }), 'restore',
+            qr/repository\.s3\.read_threads is out of range/);
+    refused('a read-ahead that is not a number',
+            changed($restore, sub { $_[0]->{repository}->{s3}->{read_ahead} = 'many' }), 'restore',
+            qr/repository\.s3\.read_ahead has an invalid value/);
     refused('no disks', changed($backup, sub { $_[0]->{disks} = {} }), 'backup', qr/disks is missing/);
     refused('a disk that is not a drive',
             changed($backup, sub { $_[0]->{disks}->{scsi0} = { name => 'x', bitmap => 'use' } }), 'backup',

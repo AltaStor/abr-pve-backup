@@ -150,7 +150,15 @@
         "region": { "type": "string", "pattern": "^[a-z0-9-]{1,64}$" },
         "access_key": { "type": "string", "pattern": "^[A-Za-z0-9_+/=.-]{1,256}$" },
         "path_style": { "type": "boolean" },
-        "verify_tls": { "type": "boolean" }
+        "verify_tls": { "type": "boolean" },
+        "read_threads": {
+          "description": "Restore: threads that fetch and decode a chain's stored blocks ahead of the reads.",
+          "type": "integer", "minimum": 0, "maximum": 64
+        },
+        "read_ahead": {
+          "description": "Restore: the most stored blocks fetched ahead at a time.",
+          "type": "integer", "minimum": 0, "maximum": 256
+        }
       },
       "additionalProperties": false
     },

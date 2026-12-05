@@ -104,7 +104,7 @@ map line, when the restore task has no `storage` parameter.
 
 | `mode` | `folder` | `path` | Other fields |
 | --- | --- | --- | --- |
-| `s3` | Bucket | Prefix | `s3`: `endpoint`, `region`, `access_key`, `path_style`, `verify_tls`; `secrets.secret_key` |
+| `s3` | Bucket | Prefix | `s3`: `endpoint`, `region`, `access_key`, `path_style`, `verify_tls`, and for a restore `read_threads` and `read_ahead`, which nbdkit-abr-plugin reads the chains with; `secrets.secret_key` |
 | `file` with `smb` | Folder inside the share, empty for its root | Subfolder | `smb`: `share` (`//server/share`), `username`, `domain`, `version`, `seal`; `secrets.smb_password` |
 | `file` without `smb` | Absolute folder on the node, for a mount the admin made, and for tests | Subfolder | none |
 

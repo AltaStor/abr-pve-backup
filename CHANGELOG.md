@@ -13,6 +13,10 @@ All notable changes to `abr-pve-backup` are recorded here.
   against the schema's rules (owner and mode, format and version, expiry, the
   task's user and storage, and every value), returning untainted values, and
   replaces result files atomically.
+- A restore from S3 passes the run file's `repository.s3.read_threads` and
+  `read_ahead` to nbdkit-abr-plugin as `threads` and `read-ahead`: how many
+  threads fetch and decode the chain's stored blocks, and how many blocks they
+  fetch ahead. Without them the plugin reads S3 with its own defaults.
 - `abr-disk-tools` as a submodule, for `abr-nbd-tool` and `nbdkit-abr-plugin`.
 - The "abr" storage, `PVE::Storage::Custom::AbrPlugin`: a backup provider
   storage without properties of its own, whose restore points AltaStor keeps.

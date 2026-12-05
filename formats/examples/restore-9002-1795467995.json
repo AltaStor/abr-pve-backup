@@ -20,7 +20,9 @@
       "region": "us-east-1",
       "access_key": "ABRPVEACCESSKEY",
       "path_style": true,
-      "verify_tls": true
+      "verify_tls": true,
+      "read_threads": 8,
+      "read_ahead": 16
     }
   },
   "disks": {

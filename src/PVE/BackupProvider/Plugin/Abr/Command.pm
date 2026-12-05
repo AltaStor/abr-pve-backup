@@ -118,6 +118,8 @@ sub nbdkit_command {
         push @cmd, "secret-key=-$disk{secret_fd}" if defined($disk{secret_fd});
         push @cmd, 'path-style=' . ($s3->{path_style} ? 'true' : 'false');
         push @cmd, 'verify-tls=' . ($s3->{verify_tls} ? 'true' : 'false');
+        push @cmd, "threads=$s3->{read_threads}" if defined($s3->{read_threads});
+        push @cmd, "read-ahead=$s3->{read_ahead}" if defined($s3->{read_ahead});
     }
     return \@cmd;
 }
