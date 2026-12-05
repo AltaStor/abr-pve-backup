@@ -21,7 +21,8 @@ doc=$root/usr/share/doc/abr-pve-backup
 deb=$build/abr-pve-backup_${version}_$arch.deb
 
 rm -rf "$root" "$deb"
-make --no-print-directory install DESTDIR="$root"
+# The same version as the package's, also when make would count it again, as for a tree with changes.
+make --no-print-directory install DESTDIR="$root" VERSION="$version"
 
 # The release binaries keep their symbol tables, which a package does not need. The plugin keeps what nbdkit loads.
 strip --strip-all "$root/usr/lib/abr/abr-nbd-tool"

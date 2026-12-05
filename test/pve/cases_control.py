@@ -5,9 +5,11 @@
 # run, a lost result file, a package upgrade, a tool or the provider killed, a revoked API token, an HA migration and
 # a guest without its agent.
 
+import functools
 import glob
 import os
 import re
+import subprocess
 import time
 
 from cases import case
@@ -148,15 +150,27 @@ def control_lost_result(lab):
         return notes_of(first, lost, after)
 
 
+def package_version(path):
+    """The version in a package's file name, abr-pve-backup_<version>_<arch>.deb, such as 1.0.8+26.g0b90063."""
+    return re.match(r"abr-pve-backup_([^_]+)_[^_]+\.deb$", os.path.basename(path)).group(1)
+
+
+def dpkg_order(first, second):
+    if first == second:
+        return 0
+    return -1 if subprocess.run(["dpkg", "--compare-versions", first, "lt", second]).returncode == 0 else 1
+
+
 @case("control-package-upgrade", "a node with an older package is upgraded by the backup server before a backup",
       "control")
 def control_package_upgrade(lab):
-    packages = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "..", "build", "abr-pve-backup_*.deb")),
-                      key=lambda p: [int(x) for x in re.findall(r"_(\d+)\.(\d+)\.(\d+)_", p)[0]])
+    # Ordered as dpkg orders them, which is how the backup server decides what is newer.
+    packages = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "..", "build", "abr-pve-backup_*_*.deb")),
+                      key=lambda path: functools.cmp_to_key(dpkg_order)(package_version(path)))
     if len(packages) < 2:
         raise LabError("build/ needs the current package and an older one")
     older, current = packages[-2], packages[-1]
-    version = re.search(r"_([\d.]+)_", os.path.basename(current)).group(1)
+    version = package_version(current)
     with vm_with_job(lab, "cpkg", "zfs") as vm:
         node = vm.node
         node.put(older, f"/tmp/{os.path.basename(older)}")
