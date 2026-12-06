@@ -105,7 +105,7 @@ A test VM has a system disk from the image and a data disk of 1 GiB or more, bot
 | control | `control-server-restart` | The backup server restarted during a backup registers it when it is back |
 | control, restore | `control-server-restart-restore` | The backup server down while PVE completes a restore |
 | control | `control-lost-result` | A lost result file fails its session; the next backup is a full and complete |
-| control | `control-package-upgrade` | A node with an older package is upgraded before a backup |
+| control | `control-package-upgrade` | A node with an older package is upgraded before a backup, and PVE's storage commands give no warning about the plugin |
 | control, smb | `control-tool-killed` | abr-nbd-tool killed during an incremental to SMB leaves no mount; the next backup holds every change |
 | control | `control-provider-killed` | The vzdump task killed during an incremental leaves no device, process or mount; once an admin unlocks and restarts the VM, the next backup is a full that holds every change |
 | control, restore | `control-restore-killed` | The restore task killed while PVE copies a disk leaves no device, socket, record or VM: the node helper releases the device and unlocks the VM, which the backup server removes; whatever is left the case removes itself as root, so the lab stays usable |

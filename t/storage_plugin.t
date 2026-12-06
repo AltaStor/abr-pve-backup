@@ -27,9 +27,11 @@ subtest 'storage API version' => sub {
     local $PVE::Storage::APIVER = 13;
     is($plugin->api(), 13, 'the node\'s version within the tested range');
     $PVE::Storage::APIVER = 17;
-    is($plugin->api(), 16, 'the newest tested version on a newer node');
+    is($plugin->api(), 17, 'PVE 9.3\'s version, the newest tested');
+    $PVE::Storage::APIVER = 18;
+    is($plugin->api(), 17, 'the newest tested version on a newer node');
     $PVE::Storage::APIVER = 10;
-    is($plugin->api(), 16, 'and on an older node, which then refuses the plugin');
+    is($plugin->api(), 17, 'and on an older node, which then refuses the plugin');
 };
 
 subtest 'restore point names' => sub {

@@ -8,7 +8,7 @@ package PVE::Storage;
 use strict;
 use warnings;
 
-our $APIVER = 16;
+our $APIVER = 17;
 
 sub APIVER {
     return $APIVER;

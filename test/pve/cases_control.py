@@ -185,6 +185,10 @@ def control_package_upgrade(lab):
         now = node.sh("dpkg-query -W -f '${Version}' abr-pve-backup")
         if now != version:
             raise CheckFailed(f"{node.name} has abr-pve-backup {now} after the backup, expected {version}")
+        # PVE warns on every storage command when the plugin declares an older storage API than the node's.
+        _, _, err = node.run("pvesm status", quiet=True)
+        if "AbrPlugin" in err:
+            raise CheckFailed(f"pvesm status on {node.name} warns about the storage plugin: {err.strip()}")
         restore_new(lab, vm, first, vm.expected["1"], "backup by the upgraded package", node.name,
                     lab.storages["zfs"]["name"], network=False)
         return notes_of(first)

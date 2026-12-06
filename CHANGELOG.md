@@ -67,3 +67,8 @@ All notable changes to `abr-pve-backup` are recorded here.
   device left by a killed restore cannot make LVM commands on the node wait.
   pve-manager sets that filter on new installations only. Any other filter
   stays as it is, with a warning.
+- On Proxmox VE 9.3 every `pvesm`, `pvesh` and `qm` command on a node no
+  longer warns that `AbrPlugin` implements an older storage API. The storage
+  declares API version 17, whose changes it was checked against: it names no
+  guest volumes and declares no properties, and the provider returns the guest
+  configuration of a restore as the backup got it, with its identity.

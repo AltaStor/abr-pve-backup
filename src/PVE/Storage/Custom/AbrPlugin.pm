@@ -16,7 +16,8 @@ use warnings;
 use base qw(PVE::Storage::Plugin);
 
 # The storage API versions this plugin was tested with.
-my ($OLDEST_API, $NEWEST_API) = (11, 16);
+# Version 17 of PVE 9.3 changes nothing here: the storage names no guest volumes and declares no properties.
+my ($OLDEST_API, $NEWEST_API) = (11, 17);
 
 # The node's storage API version when it lies in the tested range, so that PVE loads the plugin without a warning,
 # and the newest tested version otherwise. A node too old for that version refuses the plugin.
