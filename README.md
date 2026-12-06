@@ -143,6 +143,24 @@ attached anew since is left alone. It kills an nbdkit of the run that still runs
 Then it runs `qm unlock` on the run's VM if it is locked `create` and no task works on it, and abr-core removes the
 VM or puts its configuration back. The answer names what was released and what was kept, and why.
 
+**What a stopped restore leaves.** PVE stops a task with SIGTERM to its process group and SIGKILL 5 s later, and
+qemu-server's restore dies on the SIGTERM wherever it is, then cleans up. nbdkit runs in a process group of its own, so
+that the stop does not end it while the kernel still sends it reads: an NBD device whose server is gone keeps those
+reads pending until it is detached, and every LVM command on the node, which scans all block devices, waits for them.
+The provider detaches the device first and then gives nbdkit 2 s to end, so that qemu-server can still remove the new
+volumes before the SIGKILL. An attach that the stop interrupts after `nbd-client` attached the device detaches it again;
+the device's record names the `nbd-client` process before the stop can come, so a device that does not detach is still
+released by `clean-restore`. A cleanup that takes longer than 5 s ends as a killed task does, and `clean-restore`
+releases what it leaves.
+
+**LVM and NBD devices.** Current pve-manager sets LVM's `global_filter` to reject `/dev/nbd*` on new installations
+only; a node installed with an earlier release keeps a filter that lets LVM scan NBD devices, so that a device left by
+a killed restore makes every LVM command on the node wait until `clean-restore` releases it. Installing the package
+therefore rewrites PVE's earlier default, `["r|/dev/zd.*|","r|/dev/rbd.*|"]`, to the current one with
+`"r|/dev/nbd.*|"` added, as pve-manager updates its own filter: the old line stays commented out, the old file is kept
+as `lvm.conf.abr-pve-backup`, and an `lvm.conf` that does not validate afterwards is put back. A filter that already
+rejects NBD devices stays as it is, and so does any other filter, with a warning that names the entry to add.
+
 **Updates.** abr-core compares the helper in its package with the one in `/etc/pve` before each run and runs
 `update-helper` with a newer one. A command that is running keeps its code, since Perl compiles the script when it
 starts. A broken helper never replaces a working one; should the helper be lost, setting the cluster up again with the

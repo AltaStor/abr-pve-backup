@@ -51,15 +51,16 @@ def restore_in_place(lab):
         return notes_of(first, second, restored)
 
 
-@case("restore-stop", "a restore stopped midway: the VM it made is removed, no NBD device stays", "restore")
-def restore_stop(lab):
-    with vm_with_job(lab, "rstop", "lvmthin", data_gib=4) as vm:
+def stop_restore(lab, tag, storage_key, same_node):
+    """Stops a restore while PVE copies the data disk: the session must end stopped, the VM it made must be gone and
+    the target node must keep no NBD device, nbdkit or run file."""
+    with vm_with_job(lab, tag, "lvmthin", data_gib=4) as vm:
         vm.write("a", data_mib=1536, seek_mib=0)
         first = backup(lab, vm, "full", "Full")
         name = f"{vm.name}-r1"
-        node = lab.other_node(vm.node.name)
+        node = vm.node if same_node else lab.other_node(vm.node.name)
         session_id = lab.abr.restore(point_of(first), "--new-name", name, "--target-inventory", lab.abr.inventory,
-                                     "--target-host", node.name, "--datastore", lab.storages["zfs"]["name"],
+                                     "--target-host", node.name, "--datastore", lab.storages[storage_key]["name"],
                                      wait=False)
         wait_for_text(lab, session_id, "drive-scsi1: PVE copies it")
         time.sleep(5)
@@ -71,6 +72,20 @@ def restore_stop(lab):
             raise CheckFailed(f"the stopped restore left VM {name}")
         expect_clean(lab, node, "stopped restore")
         return notes_of(first, stopped)
+
+
+@case("restore-stop", "a restore to ZFS on another node stopped midway: the VM it made is removed, no NBD device "
+      "stays", "restore")
+def restore_stop(lab):
+    return stop_restore(lab, "rstop", "zfs", same_node=False)
+
+
+# PVE's stop sends SIGTERM to the task's process group and SIGKILL 5 s later; on LVM-thin the removal of the new
+# volumes runs within that time, and LVM scans the NBD devices the restore read from.
+@case("restore-stop-lvmthin", "a restore to LVM-thin on the VM's own node stopped midway: the VM it made is removed, "
+      "no NBD device stays", "restore")
+def restore_stop_lvmthin(lab):
+    return stop_restore(lab, "rstoplv", "lvmthin", same_node=True)
 
 
 @case("restore-retention", "the oldest point restored while retention removes the chain's expired segments",

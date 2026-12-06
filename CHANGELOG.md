@@ -29,7 +29,7 @@ All notable changes to `abr-pve-backup` are recorded here.
   A stopped task lets the running tools discard what they wrote before it ends.
   A disk whose writes to an SMB share were lost when its file was closed fails
   with the cause, instead of leaving a backup that does not restore. An nbdkit
-  that has not ended 10 s after its disk is done, such as one whose read still
+  that has not ended 2 s after its disk is done, such as one whose read still
   waits for the repository, is killed. The tools and nbdkit get SIGTERM when the
   task's process dies, also when it is killed alone, so none goes on reading a
   VM's export or writing a backup nobody registers, and a tool ended by a signal
@@ -49,3 +49,21 @@ All notable changes to `abr-pve-backup` are recorded here.
   each device it attaches in `/run/abr/nbd`, and abr-node-helper's new
   `clean-restore` command detaches the devices of a run whose task is gone,
   stops its nbdkit, and unlocks the VM, which abr-core then removes.
+- A restore stopped from abr-core no longer leaves a kernel NBD device that
+  hangs LVM on the node. PVE stops a task with SIGTERM to its process group and
+  SIGKILL 5 s later. nbdkit now has a process group of its own, so the stop no
+  longer ends it while the kernel still sends it reads, which the device would
+  keep pending until it is detached, and every LVM command on the node waited
+  for. The provider detaches the device first and then stops nbdkit, which gets
+  2 s instead of 10 s, so that qemu-server can still remove the new volumes
+  before the SIGKILL. An attach that fails or is interrupted after `nbd-client`
+  attached the device detaches it again, and the device's record names the
+  `nbd-client` process before a stop can interrupt the attach; before, the
+  record was removed and the device stayed attached. `spawn` holds the stop
+  signals while it forks, so that a handler that dies runs in the task alone,
+  once the caller knows the child.
+- Installing the package rewrites LVM's `global_filter` from PVE's earlier
+  default to the current one, which rejects `/dev/nbd*` as well, so that a
+  device left by a killed restore cannot make LVM commands on the node wait.
+  pve-manager sets that filter on new installations only. Any other filter
+  stays as it is, with a warning.

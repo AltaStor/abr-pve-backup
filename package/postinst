@@ -2,15 +2,50 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
-# Loads the nbd module that restores need, as it is loaded at boot from now on, with the device count of
-# /usr/lib/modprobe.d/abr-pve-backup.conf. PVE's daemons load the "abr" storage when pve-manager's trigger on
-# /usr/share/perl5/PVE reloads them, once dpkg is done; a reload of our own on top of it could cost pvestatd its PID.
+# Keeps LVM away from kernel NBD devices and loads the nbd module that restores need, as it is loaded at boot from now
+# on, with the device count of /usr/lib/modprobe.d/abr-pve-backup.conf. PVE's daemons load the "abr" storage when
+# pve-manager's trigger on /usr/share/perl5/PVE reloads them, once dpkg is done; a reload of our own on top of it could
+# cost pvestatd its PID.
 set -e
 
+# LVM scans every block device its global_filter lets through, and an NBD device whose server died keeps the reads sent
+# to it pending until it is detached, so every LVM command on the node waits for them. Current pve-manager rejects
+# /dev/nbd* on new installations only: a node installed before keeps the earlier default, which is rewritten here to the
+# current one the way pve-manager updates its own filter. Any other filter is the administrator's and stays as it is.
+set_lvm_filter() {
+    dir=${LVM_SYSTEM_DIR:-/etc/lvm}
+    earlier='global_filter=["r|/dev/zd.*|","r|/dev/rbd.*|"]'
+    current='global_filter=["r|/dev/zd.*|","r|/dev/rbd.*|","r|/dev/nbd.*|"]'
+    [ -e "$dir/lvm.conf" ] && command -v lvmconfig >/dev/null || return 0
+    value=$(LVM_SUPPRESS_FD_WARNINGS=1 lvmconfig --typeconfig diff devices/global_filter 2>/dev/null || true)
+    case "$value" in
+    *'"r|/dev/nbd'*) return 0 ;;
+    esac
+    if [ "$value" != "$earlier" ]; then
+        echo "abr-pve-backup: LVM's global_filter in $dir/lvm.conf lets LVM scan NBD devices; add \"r|/dev/nbd.*|\"" \
+            "to it, or a restore whose task was killed can make LVM commands on this node wait" >&2
+        return 0
+    fi
+    cp -p "$dir/lvm.conf" "$dir/lvm.conf.abr-pve-backup" || return 0
+    note='# /dev/nbd* rejected by abr-pve-backup, as pve-manager does on new installations'
+    sed -i -e 's!^\([[:space:]]*\)\(global_filter[[:space:]]*=.*\)$!\1# \2\n\1'"$note"'\n\1'"$current"'!' \
+        "$dir/lvm.conf"
+    if LVM_SUPPRESS_FD_WARNINGS=1 lvmconfig --validate >/dev/null 2>&1 && [ "$(LVM_SUPPRESS_FD_WARNINGS=1 \
+            lvmconfig --typeconfig diff devices/global_filter 2>/dev/null)" = "$current" ]; then
+        echo "abr-pve-backup: LVM's global_filter rejects NBD devices now; the old lvm.conf is lvm.conf.abr-pve-backup"
+    else
+        mv "$dir/lvm.conf.abr-pve-backup" "$dir/lvm.conf"
+        echo "abr-pve-backup: adding \"r|/dev/nbd.*|\" to LVM's global_filter in $dir/lvm.conf failed;" \
+            "add it by hand" >&2
+    fi
+}
+
 if [ "$1" = configure ]; then
+    set_lvm_filter || true
     # A module loaded with fewer devices takes the new count when it loads again, which it can only while no device is
     # in use; otherwise it does at the next boot.
-    wanted=$(sed -n 's/^options nbd .*nbds_max=\([0-9]*\).*/\1/p' /usr/lib/modprobe.d/abr-pve-backup.conf 2>/dev/null)
+    wanted=$(sed -n 's/^options nbd .*nbds_max=\([0-9]*\).*/\1/p' /usr/lib/modprobe.d/abr-pve-backup.conf 2>/dev/null \
+        || true)
     loaded=$(cat /sys/module/nbd/parameters/nbds_max 2>/dev/null || true)
     if [ -n "$wanted" ] && [ -n "$loaded" ] && [ "$loaded" -lt "$wanted" ] && ! ls /sys/block/nbd*/pid >/dev/null 2>&1; then
         modprobe -r nbd 2>/dev/null || true

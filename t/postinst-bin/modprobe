@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stand-in for modprobe, which the package's postinst runs for the nbd module.
+exit 0

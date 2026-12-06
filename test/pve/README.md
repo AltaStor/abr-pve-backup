@@ -94,7 +94,8 @@ A test VM has a system disk from the image and a data disk of 1 GiB or more, bot
 | backup | `backup-uefi-tpm` | EFI disk and TPM state; TPM in full every time; the restored VM boots by UEFI |
 | backup, control | `backup-refused-in-pve` | vzdump and qmrestore on the `abr` storage from the shell are refused |
 | restore | `restore-in-place` | A damaged running VM restored in place keeps its VMID and adapter |
-| restore | `restore-stop` | A restore stopped midway removes its VM and leaves no NBD device |
+| restore | `restore-stop` | A restore to ZFS on another node, stopped midway, removes its VM and leaves no NBD device |
+| restore | `restore-stop-lvmthin` | The same to LVM-thin on the VM's own node, where qemu-server removes the new volumes with LVM within the 5 s PVE gives a stopped task before SIGKILL, and LVM scans the NBD devices |
 | restore, control | `restore-retention` | The oldest point restored while retention would remove its segment: retention waits for the restore |
 | restore | `restore-concurrent` | One point restored three times at once |
 | restore | `restore-many-disks` | A VM with 18 disks |

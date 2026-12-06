@@ -4,7 +4,8 @@
 #
 # Attaching nbdkit exports to kernel NBD devices: the first free device is taken, a device in use is skipped, also one
 # that another NBD user claims between the check and nbd-client, and other failures say why. Each attached device has
-# a record of its owner for as long as it stays attached.
+# a record of its owner for as long as it stays attached. An attach that fails or that a stop of the task interrupts
+# after nbd-client attached the device detaches it again, or keeps the record when the device does not detach.
 
 use strict;
 use warnings;
@@ -50,7 +51,8 @@ sub records { return [map { m{/(nbd[0-9]+)\.json$} } glob("$dir/records/*")] }
 
 # A node with three devices, none in use, and nothing claimed, broken or stuck.
 sub fresh_node {
-    unlink("$dir/nbd-taken", "$dir/nbd-broken", "$dir/nbd-stuck", map { m/^(.*)$/ } glob("$dir/records/*"));
+    unlink(map { "$dir/$_" } qw(nbd-taken nbd-broken nbd-stuck nbd-killed nbd-interrupted nbd-client.pid));
+    unlink(map { m/^(.*)$/ } glob("$dir/records/*"));
     make_path("$dir/sys/module/nbd/parameters");
     write_file("$dir/sys/module/nbd/parameters/nbds_max", "3\n");
     for my $index (0 .. 2) {
@@ -61,6 +63,18 @@ sub fresh_node {
 
 sub attach { return PVE::BackupProvider::Plugin::Abr::NbdDevice::attach("$dir/disk.sock", $OWNER) }
 sub detach { return PVE::BackupProvider::Plugin::Abr::NbdDevice::detach(@_) }
+
+# Attaches as qemu-server runs the provider, which dies on SIGTERM wherever the task is.
+sub attach_in_task {
+    local $SIG{TERM} = sub { die "interrupted by signal\n" };
+    return attach();
+}
+
+sub client_pid {
+    open(my $fh, '<', "$dir/nbd-client.pid") or return undef;
+    my ($pid) = <$fh> =~ m/^([0-9]+)/;
+    return $pid;
+}
 
 subtest 'the first free device is attached' => sub {
     fresh_node();
@@ -120,6 +134,40 @@ subtest 'a device that does not detach keeps its record' => sub {
     eval { detach('/dev/nbd0') };
     ok($@, 'the detach fails');
     is_deeply(records(), ['nbd0'], 'and abr-node-helper still finds the device');
+};
+
+subtest 'a device attached by an nbd-client that then dies is detached again' => sub {
+    fresh_node();
+    write_file("$dir/nbd-killed", "nbd0\n");
+    eval { attach() };
+    like($@, qr{^attaching /dev/nbd0 failed: nbd-client was ended by signal 9}, 'the device and the signal');
+    ok(!-e "$dir/sys/block/nbd0/pid", 'nbd0 is detached');
+    ok(!-e "$dir/sys/block/nbd1/pid", 'no further device is tried');
+    is_deeply(records(), [], 'and no record is left');
+};
+
+subtest 'a stop that interrupts the attach leaves neither a device nor a record' => sub {
+    fresh_node();
+    write_file("$dir/nbd-interrupted", "nbd0\n");
+    my $started = time();
+    eval { attach_in_task() };
+    is($@, "interrupted by signal\n", 'the interruption comes through');
+    ok(time() - $started < 10, 'without waiting for nbd-client');
+    my $pid = client_pid();
+    ok($pid && !kill(0, $pid), 'nbd-client has ended');
+    ok(!-e "$dir/sys/block/nbd0/pid", 'nbd0 is detached');
+    is_deeply(records(), [], 'and no record is left');
+};
+
+subtest 'an interrupted attach whose device does not detach keeps a record that names nbd-client' => sub {
+    fresh_node();
+    write_file("$dir/nbd-interrupted", "nbd0\n");
+    write_file("$dir/nbd-stuck", "nbd0\n");
+    eval { attach_in_task() };
+    is($@, "interrupted by signal\n", 'the interruption comes through');
+    ok(-e "$dir/sys/block/nbd0/pid", 'nbd0 stays attached');
+    is_deeply(records(), ['nbd0'], 'and keeps its record');
+    is((read_record(0) // {})->{nbd_pid}, client_pid(), 'which names the process the kernel names for it');
 };
 
 done_testing();

@@ -8,7 +8,9 @@ package PVE::BackupProvider::Plugin::Abr::Process;
 #
 # Children stay in the task's process group, so stopping the task stops them too. They also get SIGTERM when the
 # task's process itself dies, killed with SIGKILL alone for example, so that no tool keeps reading a VM's export or
-# writing a backup that nobody registers.
+# writing a backup that nobody registers. A child that must outlast a stop until the task has cleaned up after it, as
+# nbdkit must until its kernel NBD device is detached, gets a process group of its own and ends with the task's
+# process alone.
 
 use strict;
 use warnings;
@@ -16,7 +18,7 @@ use warnings;
 use Exporter qw(import);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
 use IO::Select;
-use POSIX qw(SIGTERM WNOHANG);
+use POSIX qw(SIGHUP SIGINT SIGQUIT SIGTERM SIG_BLOCK SIG_SETMASK WNOHANG);
 use Time::HiRes qw(time);
 
 use PVE::Syscall;
@@ -43,6 +45,12 @@ sub end_with_parent {
     POSIX::_exit(1) if getppid() != $parent;
 }
 
+# The signals that stop a task. They are held while a child is forked: a handler that dies, as qemu-server's does, must
+# run in the task alone, once the caller knows the child, and never in a child that has not run its command yet, which
+# would carry on in the task's code.
+my @STOP_SIGNALS = qw(TERM INT QUIT HUP);
+my $STOP_SET = POSIX::SigSet->new(SIGTERM, SIGINT, SIGQUIT, SIGHUP);
+
 # A pipe that holds one secret, for a child to read from a descriptor it inherits. Returns the read end, which the
 # caller closes once the child has started, and its descriptor number. Nothing is added to the secret: mount.cifs
 # would take a trailing newline as part of a password.
@@ -64,6 +72,8 @@ sub secret_pipe {
 #   env    environment variables to add
 #   input  what to write to its standard input, which is /dev/null otherwise
 #   log    a file for its output; without one, its output and errors come back on pipes
+#   own_group  a process group of its own, which a stop of the task does not reach
+#   started    called with the child's PID before a stop can interrupt the caller
 #
 # Returns the child's PID and the read ends of its standard output and standard error.
 #
@@ -80,10 +90,23 @@ sub spawn {
     }
 
     my $parent = $$;
-    my $pid = fork() // die "cannot fork: $!\n";
+    my $mask = POSIX::SigSet->new();
+    POSIX::sigprocmask(SIG_BLOCK, $STOP_SET, $mask) or die "cannot hold signals: $!\n";
+    my $pid = fork();
+    if (!defined($pid)) {
+        my $error = $!;
+        POSIX::sigprocmask(SIG_SETMASK, $mask);
+        die "cannot fork: $error\n";
+    }
     if (!$pid) {
         eval {
+            # The command gets the default action of a signal the task handles, as exec would give it anyway.
+            for my $name (@STOP_SIGNALS) {
+                $SIG{$name} = 'DEFAULT' if defined($SIG{$name}) && $SIG{$name} ne 'IGNORE';
+            }
+            POSIX::sigprocmask(SIG_SETMASK, $mask) or die "cannot release signals: $!\n";
             end_with_parent($parent);
+            POSIX::setpgid(0, 0) or die "setpgid: $!\n" if $job{own_group};
             if ($input_reader) {
                 open(STDIN, '<&', $input_reader) or die "stdin: $!\n";
             } else {
@@ -104,14 +127,21 @@ sub spawn {
         POSIX::_exit(127);
     }
 
-    if ($input_writer) {
-        close($input_reader);
-        # The input is a few short lines of secrets, which a pipe holds until the child reads them.
-        print {$input_writer} $job{input};
-        close($input_writer);
-    }
-    close($output_writer) if $output_writer;
-    close($error_writer) if $error_writer;
+    my $started = eval {
+        $job{started}->($pid) if $job{started};
+        if ($input_writer) {
+            close($input_reader);
+            # The input is a few short lines of secrets, which a pipe holds until the child reads them.
+            print {$input_writer} $job{input};
+            close($input_writer);
+        }
+        close($output_writer) if $output_writer;
+        close($error_writer) if $error_writer;
+        1;
+    };
+    my $error = $@;
+    POSIX::sigprocmask(SIG_SETMASK, $mask);
+    die $error if !$started;
     return { pid => $pid, stdout => $output_reader, stderr => $error_reader };
 }
 

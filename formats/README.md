@@ -186,7 +186,8 @@ PASSWD_FD=<fd> unshare --mount -- bash -c \
   mounts it read-only. backuplib's restore path writes nothing to the repository: no lock, temp or cache files, and
   restores never pass `--create-folder`.
 - **Cleanup:** the mount lives as long as any process in its namespace. `exec` keeps the tool the only process there,
-  and a stopped task kills the tool, which runs in the task's process group, so the mount goes with it.
+  so the mount goes with it: a stopped backup task kills the tool, which runs in the task's process group, and a
+  restore's nbdkit ends when the provider stops it after detaching its device, or with the task's process.
 
 ## Commands the provider runs
 
@@ -211,7 +212,9 @@ nbd-client -u <socket> /dev/nbdN -readonly
 ```
 
 The provider returns `/dev/nbdN` as `qemu-img-path`. When the disk is done, it runs `nbd-client -d`, stops nbdkit,
-killing it when it has not ended within 10 s, and in `restore_vm_cleanup` it releases anything PVE did not clean up.
+killing it when it has not ended within 2 s, and in `restore_vm_cleanup` it releases anything PVE did not clean up.
+nbdkit runs in a process group of its own, so that a stop of the task, which signals the task's process group, leaves
+it serving the reads the kernel has sent it until the device is detached.
 While a device is attached, `/run/abr/nbd/nbdN.json` names its owner, so that abr-node-helper's `clean-restore` can
 release it when the task is killed before it detaches the device:
 
@@ -221,5 +224,5 @@ release it when the task is killed before it detaches the device:
  "nbd_pid": 1001040}
 ```
 
-`nbd_pid` is the process the kernel names in `/sys/block/nbdN/pid` once the device is attached; it is null while
-`nbd-client` runs.
+`nbd_pid` is the `nbd-client` process that attaches the device, which the kernel names in `/sys/block/nbdN/pid`;
+the record names it before a stop can interrupt the attach, and it is null only until `nbd-client` has started.

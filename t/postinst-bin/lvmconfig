@@ -1,0 +1,19 @@
+#!/usr/bin/perl
+# SPDX-License-Identifier: Apache-2.0
+# Copyright © 2026 Norvitex OÜ (AltaStor.com)
+#
+# Test stand-in for lvmconfig: prints the last global_filter that is set in $LVM_SYSTEM_DIR/lvm.conf, as
+# "lvmconfig --typeconfig diff devices/global_filter" does, and fails --validate when lvm.conf holds the word INVALID.
+use strict;
+use warnings;
+
+my $conf = ($ENV{LVM_SYSTEM_DIR} // '/etc/lvm') . '/lvm.conf';
+open(my $fh, '<', $conf) or die "$conf: $!\n";
+my @lines = <$fh>;
+exit(grep({ m/INVALID/ } @lines) ? 1 : 0) if grep { $_ eq '--validate' } @ARGV;
+my @values = map { m/^\s*(global_filter\s*=.*?)\s*$/ ? $1 : () } @lines;
+if (!@values) {
+    print STDERR "  Configuration node devices/global_filter not found\n";
+    exit 5;
+}
+print "$values[-1]\n";

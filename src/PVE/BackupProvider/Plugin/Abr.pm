@@ -41,8 +41,9 @@ our $LOG_DIR = '/var/log/abr';
 
 # How long nbdkit may take to listen on its socket.
 our $NBDKIT_TIMEOUT = 120;
-# How long nbdkit gets to end after a restore of a disk, before it is killed. Tests shorten it.
-our $NBDKIT_STOP_GRACE = 10;
+# How long nbdkit gets to end after a restore of a disk, before it is killed. A stopped task gets SIGKILL 5 s after
+# SIGTERM, and qemu-server still removes the new volumes after this cleanup. Tests shorten it.
+our $NBDKIT_STOP_GRACE = 2;
 
 # The restores this process has named in the task log, by process and run.
 my %announced;
@@ -562,7 +563,10 @@ sub serve_disk {
         ($cmd, $env) = repository_wrapper($repository, $fd, 1, @$cmd);
     }
     $restore->{log_start} = -s $restore->{log} // 0;
-    my $child = eval { spawn(cmd => $cmd, env => $env, log => $restore->{log}) };
+    # A stop of the task must not end nbdkit while the kernel still sends it reads: the device would keep them
+    # pending until it is detached, and LVM, which scans every device, would wait for them. nbdkit ends once its
+    # device is detached, or with the task's process.
+    my $child = eval { spawn(cmd => $cmd, env => $env, log => $restore->{log}, own_group => 1) };
     my $error = $@;
     close($_) for @pipes;
     die $error if $error;

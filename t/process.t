@@ -4,7 +4,8 @@
 #
 # Processes: a secret reaches a child on a pipe exactly as given, input reaches its standard input, jobs run side by
 # side up to the limit with every line passed on, a failed job stops the rest, and a child ends when the process that
-# started it is killed.
+# started it is killed. A child in a process group of its own outlasts a stop of the task's group, and a stop while
+# a child starts reaches the caller only once it knows the child.
 
 use strict;
 use warnings;
@@ -180,6 +181,66 @@ subtest 'a child ends when the task is killed alone' => sub {
         select(undef, undef, undef, 0.1);
     }
     ok(!kill(0, $child), 'the job has ended');
+};
+
+# Whether the process runs; a zombie that its parent has not reaped yet has ended.
+sub running {
+    my ($pid) = @_;
+    open(my $fh, '<', "/proc/$pid/stat") or return 0;
+    my ($state) = (scalar(<$fh>) // '') =~ m/\)\s+(\S)/;
+    return defined($state) && $state ne 'Z';
+}
+
+subtest 'a child in a group of its own outlasts a stop of the task and ends with it' => sub {
+    # A stand-in for the task's process leads its own process group, as a PVE task does, and starts two jobs: one in
+    # that group and one in a group of its own. A stop signals the task's group, then the task's process is killed.
+    pipe(my $reader, my $writer) or die "pipe: $!";
+    my $task = fork() // die "fork: $!";
+    if (!$task) {
+        close($reader);
+        POSIX::setpgid(0, 0) or POSIX::_exit(1);
+        # A handler, as qemu-server's: an ignored signal would stay ignored in the jobs too.
+        $SIG{TERM} = sub {};
+        my @jobs = map { spawn(cmd => ['/bin/sh', '-c', 'sleep 60 & wait'], log => '/dev/null', own_group => $_) }
+            (0, 1);
+        print {$writer} join(' ', map { $_->{pid} } @jobs), "\n";
+        close($writer);
+        sleep(1) for 1 .. 60;
+        POSIX::_exit(0);
+    }
+    close($writer);
+    my ($member, $own) = (scalar(<$reader>) // '') =~ m/^(\d+) (\d+)$/;
+    ok($member && $own, 'both jobs started');
+    is(getpgrp($own), $own, 'the job leads a group of its own');
+    kill('TERM', -$task);
+    my $deadline = time() + 10;
+    select(undef, undef, undef, 0.1) while running($member) && time() < $deadline;
+    ok(!running($member), 'the stop ends the job in the task\'s group');
+    ok(running($own), 'but not the job in a group of its own');
+    kill('KILL', $task);
+    waitpid($task, 0);
+    $deadline = time() + 10;
+    select(undef, undef, undef, 0.1) while running($own) && time() < $deadline;
+    ok(!running($own), 'which ends with the task\'s process');
+};
+
+subtest 'a stop while a child starts comes through once the caller knows the child' => sub {
+    # The task's handler dies, as qemu-server's does. The stop comes while spawn starts the child: the caller must have
+    # its PID before the handler runs, and the child must still run its own command.
+    my ($pid, $child);
+    my $result = eval {
+        local $SIG{TERM} = sub { die "interrupted by signal\n" };
+        $child = spawn(cmd => ['/bin/sh', '-c', 'exit 7'], log => '/dev/null', started => sub {
+            kill('TERM', $$);
+            ($pid) = @_;
+        });
+        1;
+    };
+    is($@, "interrupted by signal\n", 'the stop interrupts the caller');
+    ok(!$result && !$child, 'once spawn is done');
+    ok($pid, 'which knew the child by then');
+    waitpid($pid, 0) if $pid;
+    is($? >> 8, 7, 'and the child ran its command');
 };
 
 subtest 'output to a file' => sub {

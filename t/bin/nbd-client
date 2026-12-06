@@ -4,7 +4,9 @@
 #
 # Test stand-in for nbd-client: attaches a device by writing its pid and size into the test's sysfs, and detaches it
 # with -d. A device listed in $ABR_TEST_DIR/nbd-taken is claimed by another NBD user just before, one listed in
-# nbd-broken fails without being claimed, and one listed in nbd-stuck does not detach.
+# nbd-broken fails without being claimed, and one listed in nbd-stuck does not detach. One listed in nbd-killed is
+# attached before nbd-client dies by SIGKILL; one listed in nbd-interrupted is attached, then the task gets SIGTERM, as
+# when it is stopped, while nbd-client keeps running and writes its PID to nbd-client.pid.
 use strict;
 use warnings;
 
@@ -33,7 +35,15 @@ if ($listed->('nbd-broken')) {
     print STDERR "Error: Socket failed: Connection refused\n";
     exit 1;
 }
+# The real one tells its negotiation on standard output.
+print "Negotiation: ..size = 2048MB\n";
 for (['pid', $$], ['size', 2097152]) {
     open(my $fh, '>', "$sysfs/$name/$_->[0]") or die; print {$fh} "$_->[1]\n"; close($fh);
+}
+kill('KILL', $$) if $listed->('nbd-killed');
+if ($listed->('nbd-interrupted')) {
+    open(my $fh, '>', "$ENV{ABR_TEST_DIR}/nbd-client.pid") or die; print {$fh} "$$\n"; close($fh);
+    kill('TERM', getppid());
+    sleep(30);
 }
 exit 0;
