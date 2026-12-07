@@ -42,6 +42,14 @@ All notable changes to `abr-pve-backup` are recorded here.
   contain. Installing it loads the `nbd` module, again with the new device count
   when no device is in use, and reloads PVE's daemons.
 
+### Changed
+
+- `abr-nbd-tool` and `nbdkit-abr-plugin` load OpenSSL, curl and zlib from
+  Debian instead of carrying static copies built by vcpkg, so that their
+  security fixes reach the nodes with Debian's updates. The package depends on
+  `libcurl4t64`, `libssl3t64` and `zlib1g` for them, which every Proxmox VE
+  node has already.
+
 ### Fixed
 
 - A restore whose task is killed outright no longer leaves its kernel NBD

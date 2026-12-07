@@ -12,8 +12,8 @@ Comment: The Perl modules in /usr/share/perl5/PVE run inside the processes of
  abr-nbd-tool and nbdkit-abr-plugin.so in /usr/lib/abr are built from
  abr-disk-tools, abr-disk-lib and abr-backup-lib, of the same copyright and
  licence, and contain third-party software linked statically: the AWS SDK for
- C++ and the AWS Common Runtime, s2n-tls, OpenSSL, curl, zlib and CRC32C; the
- plugin is also compiled with nbdkit's plugin headers. Their notices are in
+ C++ and the AWS Common Runtime, s2n-tls and CRC32C; the plugin is also
+ compiled with nbdkit's plugin headers. Their notices are in
  THIRD-PARTY-NOTICES, and their licences in the licenses folder, next to this
  file.
 

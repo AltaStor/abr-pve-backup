@@ -81,8 +81,9 @@ plugin when pve-manager's trigger on `/usr/share/perl5/PVE` reloads them once dp
 puts files there; running tasks go on. Every node of a cluster needs the package before an "abr" storage is added, and
 the storage has to go before the package does, or PVE warns about the unknown storage type on every command.
 
-The binaries link the AWS SDK, OpenSSL, curl and zlib statically, as vcpkg builds them, so a security fix in one of
-those reaches the nodes with a new build of the package, not with Debian's updates.
+The binaries load OpenSSL, curl and zlib from Debian, so their security fixes reach the nodes with Debian's updates;
+the package depends on those libraries as `dpkg-shlibdeps` finds them. The AWS SDK, s2n-tls and CRC32C are linked in
+statically, as vcpkg and abr-backup-lib build them, so a fix in one of those needs a new build of the package.
 
 ## The node helper
 

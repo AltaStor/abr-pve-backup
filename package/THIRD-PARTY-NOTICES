@@ -56,25 +56,6 @@ s2n-tls (s2n), Apache-2.0
 Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 
 
-OpenSSL (openssl), Apache-2.0
------------------------------
-
-Copyright (c) 1998-2026 The OpenSSL Project Authors.
-Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson.
-
-
-curl (curl), curl licence
--------------------------
-
-Copyright (c) 1996 - 2026, Daniel Stenberg and many contributors; see the licence for the full notice.
-
-
-zlib (zlib), zlib licence
--------------------------
-
-(C) 1995-2026 Jean-loup Gailly and Mark Adler
-
-
 CRC32C (crc32c), BSD-3-Clause
 -----------------------------
 
