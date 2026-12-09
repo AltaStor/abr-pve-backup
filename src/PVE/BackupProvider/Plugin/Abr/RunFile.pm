@@ -184,6 +184,7 @@ sub load_options {
         compression => integer($data, 'options.compression', 0, 22, 1),
         bwlimit => integer($data, 'options.bwlimit', 1, undef, 1),
         parallel_disks => integer($data, 'options.parallel_disks', 1, 16, 1) // 1,
+        fleecing_storage => value($data, 'options.fleecing_storage', 'storage', 1),
     };
     return $options if !defined(lookup($data, 'options.immutability'));
 

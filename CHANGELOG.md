@@ -75,6 +75,15 @@ All notable changes to `abr-pve-backup` are recorded here.
   device left by a killed restore cannot make LVM commands on the node wait.
   pve-manager sets that filter on new installations only. Any other filter
   stays as it is, with a warning.
+- A backup whose vzdump task was killed after it allocated its fleecing
+  images and before it recorded them in the VM's config no longer makes every
+  later backup of the VM fail with `lvcreate ... vm-<vmid>-fleece-0 ... already
+  exists`. qemu-server frees only the images it recorded, and removing the VM
+  keeps the others too. The run file's new `options.fleecing_storage` names the
+  storage abr-core gives vzdump for them, and before vzdump allocates the
+  images of a backup, while the VM is locked for it, the provider frees the
+  VM's images there that the VM's config neither records nor uses, and logs
+  each one. An image that stays is a warning in the task log and the result.
 - On Proxmox VE 9.3 every `pvesm`, `pvesh` and `qm` command on a node no
   longer warns that `AbrPlugin` implements an older storage API. The storage
   declares API version 17, whose changes it was checked against: it names no

@@ -26,6 +26,7 @@ use Time::HiRes qw(time);
 use PVE::Tools qw(run_command);
 
 use PVE::BackupProvider::Plugin::Abr::Command qw(tool_keys backup_command nbdkit_command repository_wrapper);
+use PVE::BackupProvider::Plugin::Abr::Fleecing qw(free_leftovers);
 use PVE::BackupProvider::Plugin::Abr::NbdDevice;
 use PVE::BackupProvider::Plugin::Abr::Process qw(secret_pipe spawn run_jobs);
 use PVE::BackupProvider::Plugin::Abr::RunFile qw(load_run write_result now);
@@ -197,7 +198,26 @@ sub backup_init {
     write_result($state->{result_file}, $state->{result});
     $self->info('info', "run $run->{run_id}: backup of VM $vmid to " . describe_repository($run->{repository})
         . " with abr-nbd-tool $version");
+    $self->free_fleecing_leftovers($state, $vmid);
     return { 'archive-name' => $name };
+}
+
+# Fleecing images an interrupted backup of the VM left on the storage the run file names, whose names vzdump is about
+# to allocate again. One that stays is a warning: the backup goes on, and vzdump says if the name is taken.
+sub free_fleecing_leftovers {
+    my ($self, $state, $vmid) = @_;
+
+    my $storeid = $state->{run}->{options}->{fleecing_storage} // return;
+    my $warnings = eval { free_leftovers($storeid, $vmid, sub { $self->info(@_) }) };
+    if (my $err = $@) {
+        chomp($err);
+        $warnings = ["left-over fleecing images on $storeid were not looked for: $err"];
+    }
+    return if !@$warnings;
+    $self->info('warn', $_) for @$warnings;
+    push @{ $state->{result}->{warnings} }, @$warnings;
+    write_result($state->{result_file}, $state->{result});
+    return;
 }
 
 # The bitmap modes come from the run file. A disk whose size changed since abr-core read the VM's config gets a new

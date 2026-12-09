@@ -70,7 +70,7 @@ older provider cannot safely ignore raises `version`, and a provider refuses ver
 | `repository` | both | Where the backups are, see below |
 | `secrets` | both | `key` (encryption key), `secret_key` (S3), `smb_password`; all optional. abr-core leaves `secrets` out, and the provider takes them from the node helper; an empty object means the run has none |
 | `vmid` | backup | The VM to back up |
-| `options` | backup | `compression` (0–22), `immutability` (`mode` with `retention_days` or `retention_till`), `bwlimit` (MiB/s per disk), `parallel_disks` |
+| `options` | backup | `compression` (0–22), `immutability` (`mode` with `retention_days` or `retention_till`), `bwlimit` (MiB/s per disk), `parallel_disks`, `fleecing_storage` (see below) |
 | `disks.<device>` | backup | `name` of the new backup, `bitmap` to ask PVE for (`use`, `new` or `none`), and optionally `size` in bytes |
 | `archive` | restore | The restored volume without the storage ID, `backup/<vmid>/qemu-<ctime>` |
 | `target_vmid` | restore | The VM the task restores to |
@@ -89,6 +89,14 @@ PVE backs up: all disk keys of the VM config except CD-ROMs, cloud-init drives a
 full and starts a new bitmap; `none` gives a full without a bitmap. abr-core asks for `new` when an active full is due,
 the encryption settings changed, or the previous run of the VM was not registered. The TPM state always gets `new`,
 because PVE attaches it only for the backup.
+
+**Fleecing storage.** abr-core starts vzdump with fleecing images on a storage for VM disks and names that storage
+in `fleecing_storage`. qemu-server records a backup's images `vm-<vmid>-fleece-<n>` in the VM's config only after it
+has allocated all of them, and frees only recorded images before the next backup, so a task killed in between leaves
+images whose names make every later backup of the VM fail. Before vzdump allocates the images of the run, while the
+VM is locked for the backup, the provider frees the images of the VM on that storage that the VM's config neither
+records nor uses, and logs each one. An image that stays is a warning in the result. Without `fleecing_storage` the
+provider looks for none.
 
 **Restore chains.** A chain entry is a backup name below `repository.path`, or a path of names, such as
 `<session>/<name>`, when the backups of a disk lie in the folders of several sessions. Each disk has a chain of its

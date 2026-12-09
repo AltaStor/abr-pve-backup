@@ -21,7 +21,8 @@
   },
   "options": {
     "compression": 3,
-    "parallel_disks": 4
+    "parallel_disks": 4,
+    "fleecing_storage": "local-lvm"
   },
   "disks": {
     "drive-efidisk0": { "name": "vm9002-efidisk0-20261117T210000", "bitmap": "use", "size": 540672 },

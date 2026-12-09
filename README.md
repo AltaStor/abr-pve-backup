@@ -35,6 +35,7 @@ src/PVE/BackupProvider/Plugin/Abr/
                   Command.pm    the command lines of abr-nbd-tool, nbdkit and the SMB mount wrapper
                   Process.pm    secrets on pipes, and several tools at once with their output passed on
                   NbdDevice.pm  free kernel NBD devices for restores, each with a record of its owner while attached
+                  Fleecing.pm   frees the fleecing images an interrupted backup left behind
 src/abr-node-helper
                   the node helper: the only command abr-core's SSH key runs on a node
 formats/          the run and result files: JSON schemas, examples and the format description
@@ -153,6 +154,14 @@ volumes before the SIGKILL. An attach that the stop interrupts after `nbd-client
 the device's record names the `nbd-client` process before the stop can come, so a device that does not detach is still
 released by `clean-restore`. A cleanup that takes longer than 5 s ends as a killed task does, and `clean-restore`
 releases what it leaves.
+
+**What an interrupted backup leaves.** qemu-server allocates a backup's fleecing images `vm-<vmid>-fleece-<n>` one
+after another and records them in the VM's config only when all of them exist, and the next backup frees only the
+recorded ones. A vzdump task killed in between leaves images that nothing frees, and their names make every later
+backup of the VM fail with `lvcreate ... already exists`, also of a new VM that gets the same VMID. abr-core names the
+fleecing storage in the run file, and before vzdump allocates the images of the run, while the VM is locked for the
+backup, the provider frees the VM's images on that storage that the VM's config neither records nor uses. An image
+that stays is a warning in the task log and the result.
 
 **LVM and NBD devices.** Current pve-manager sets LVM's `global_filter` to reject `/dev/nbd*` on new installations
 only; a node installed with an earlier release keeps a filter that lets LVM scan NBD devices, so that a device left by

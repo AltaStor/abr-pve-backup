@@ -19,6 +19,8 @@ use Test::More;
 
 use PVE::BackupProvider::Plugin::Abr;
 use PVE::BackupProvider::Plugin::Abr::NbdDevice;
+use PVE::QemuConfig;
+use PVE::Storage;
 use PVE::Storage::Custom::AbrPlugin;
 
 my $BIN = ($FindBin::Bin =~ m/^(.*)$/)[0] . '/bin';
@@ -214,6 +216,45 @@ subtest 'a tool that is killed says by what' => sub {
     is(read_json("$RUN/backup-9002.result.json")->{disks}->{'drive-scsi0'}->{error},
        'abr-nbd-tool was ended by SIGKILL', 'the signal, not an exit code 0');
     $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
+};
+
+subtest 'fleecing images an interrupted backup left behind' => sub {
+    local $0 = task('vzdump', 9002);
+    %PVE::Storage::VOLUMES = ('local-lvm' => ['local-lvm:vm-9002-fleece-0', 'local-lvm:vm-9002-fleece-1']);
+    @PVE::Storage::FREED = ();
+    %PVE::Storage::FREE_ERROR = ('local-lvm:vm-9002-fleece-1' => "lvremove failed\n");
+    $PVE::QemuConfig::CONFIGS{9002} = {};
+    my $fleecing_run = sub {
+        my ($storage) = @_;
+        backup_run('drive-scsi0' => { name => 'vm9002-scsi0', bitmap => 'use' });
+        my $data = read_json("$RUN/backup-9002.json");
+        $data->{options}->{fleecing_storage} = $storage if defined($storage);
+        write_json("$RUN/backup-9002.json", $data);
+    };
+
+    $fleecing_run->(undef);
+    $provider->backup_init(9002, 'qemu', 1795467998);
+    is_deeply(\@PVE::Storage::FREED, [], 'a run file without a fleecing storage frees nothing');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "stopped\n" });
+
+    @logged = ();
+    $fleecing_run->('local-lvm');
+    $provider->backup_init(9002, 'qemu', 1795467998);
+    is_deeply(\@PVE::Storage::FREED, ['local-lvm:vm-9002-fleece-0'], 'the image is freed before vzdump allocates');
+    ok((grep { m/^info: removing fleecing image local-lvm:vm-9002-fleece-0/ } @logged), 'the task log says so');
+    my $warning = 'left-over fleecing image local-lvm:vm-9002-fleece-1 was not removed: lvremove failed';
+    ok((grep { $_ eq "warn: $warning" } @logged), 'an image that stays is a warning in the task log');
+    is_deeply(read_json("$RUN/backup-9002.result.json")->{warnings}, [$warning], 'and in the result');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "stopped\n" });
+
+    delete $PVE::QemuConfig::CONFIGS{9002};
+    $fleecing_run->('local-lvm');
+    is_deeply($provider->backup_init(9002, 'qemu', 1795467999), { 'archive-name' => '9002/qemu-1795467999' },
+              'a failed look for images does not stop the backup');
+    like(read_json("$RUN/backup-9002.result.json")->{warnings}->[0],
+         qr/^left-over fleecing images on local-lvm were not looked for: configuration file .* does not exist/,
+         'it is a warning');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "stopped\n" });
 };
 
 subtest 'backups AltaStor did not start' => sub {

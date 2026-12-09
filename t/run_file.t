@@ -81,14 +81,16 @@ subtest 'the backup example: SMB repository, options and secrets' => sub {
         smb => { share => '//backup.example.com/share', username => 'backup', domain => 'EXAMPLE', version => '3.1.1',
                  seal => 0 },
     }, 'repository');
-    is_deeply($run->{options}, { compression => 3, bwlimit => undef, parallel_disks => 4 }, 'options');
+    is_deeply($run->{options}, { compression => 3, bwlimit => undef, parallel_disks => 4,
+                                 fleecing_storage => 'local-lvm' }, 'options');
     is_deeply($run->{disks}->{'drive-scsi0'}, { name => 'vm9002-scsi0-20261117T210000', bitmap => 'use',
                                                 size => 5368709120 }, 'a disk');
     is($run->{disks}->{'drive-tpmstate0-backup'}->{bitmap}, 'new', 'the TPM state asks for a new bitmap');
     is($run->{secrets}->{smb_password}, '<share password>', 'the share password');
     is($run->{task}->{type}, 'vzdump', 'the task from the process name');
     ok(!tainted($_), "untainted: $_") for ($run->{repository}->{folder}, $run->{repository}->{smb}->{share},
-        $run->{disks}->{'drive-scsi0'}->{name}, $run->{secrets}->{key}, $run->{vmid});
+        $run->{disks}->{'drive-scsi0'}->{name}, $run->{secrets}->{key}, $run->{vmid},
+        $run->{options}->{fleecing_storage});
 };
 
 subtest 'the restore example: S3 repository and chains' => sub {
@@ -191,6 +193,9 @@ subtest 'values' => sub {
             'backup', qr/repository\.path must be a single value/);
     refused('compression out of range', changed($backup, sub { $_[0]->{options}->{compression} = 23 }), 'backup',
             qr/options\.compression is out of range/);
+    refused('a fleecing storage that is no storage ID',
+            changed($backup, sub { $_[0]->{options}->{fleecing_storage} = 'local-lvm;reboot' }), 'backup',
+            qr/options\.fleecing_storage has an invalid value/);
     refused('more read threads than the plugin takes',
             changed($restore, sub { $_[0]->{repository}->{s3}->{read_threads} = 65 }), 'restore',
             qr/repository\.s3\.read_threads is out of range/);

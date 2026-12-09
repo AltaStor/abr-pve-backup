@@ -252,6 +252,43 @@ def control_provider_killed(lab):
         return notes_of(first, failed, again)
 
 
+def fleecing_images(node, storage, vmid):
+    """The VM's fleecing images on a storage, as volume IDs."""
+    listed = node.pvesh("get", f"/nodes/{node.name}/storage/{storage}/content", vmid=vmid) or []
+    return sorted(str(item["volid"]) for item in listed if re.search(rf"\bvm-{vmid}-fleece-\d+", str(item["volid"])))
+
+
+@case("control-fleecing-leftover", "fleecing images a vzdump killed before it recorded them left on the storage: the "
+      "next backup removes them and completes", "control")
+def control_fleecing_leftover(lab):
+    with vm_with_job(lab, "cfleece", "lvmthin") as vm:
+        node = vm.node
+        storage = lab.storages["lvmthin"]["name"]
+        vm.write("a", data_mib=64, seek_mib=0)
+        vm.remember("1")
+        # What a vzdump killed between allocating its fleecing images and recording them in the VM's config leaves:
+        # images that no config names, which qemu-server never frees, so the next lvcreate of their names fails.
+        for number in (0, 1):
+            node.sh(f"pvesm alloc {storage} {vm.vmid} vm-{vm.vmid}-fleece-{number} 4M", quiet=True)
+        left = fleecing_images(node, storage, vm.vmid)
+        lab.log(f"  left-over fleecing images: {', '.join(left)}")
+        session = backup(lab, vm, "after left-over images", "Full")
+        match = re.search(r"(UPID:[^ ]+:)", session_text(session))
+        if not match:
+            raise LabError(f"session {session.get('id')} names no task")
+        log = "\n".join(str(line.get("t", "")) for line in
+                        node.pvesh("get", f"/nodes/{node.name}/tasks/{match.group(1)}/log", limit=5000) or [])
+        removed = sorted(re.findall(r"removing fleecing image (\S+), which an interrupted backup left behind", log))
+        if removed != left:
+            raise CheckFailed(f"the provider removed {removed or 'no images'}, expected {left}")
+        remaining = fleecing_images(node, storage, vm.vmid)
+        if remaining:
+            raise CheckFailed(f"fleecing images stay after the backup: {', '.join(remaining)}")
+        restore_new(lab, vm, session, vm.expected["1"], "backup after left-over images", node.name, storage,
+                    network=False)
+        return notes_of(session)
+
+
 @case("control-restore-killed", "the restore task killed while PVE copies a disk: no device, process, socket or VM "
       "stays", "control", "restore")
 def control_restore_killed(lab):

@@ -200,7 +200,11 @@
           ]
         },
         "bwlimit": { "description": "MiB/s for each disk.", "type": "integer", "minimum": 1 },
-        "parallel_disks": { "type": "integer", "minimum": 1, "maximum": 16 }
+        "parallel_disks": { "type": "integer", "minimum": 1, "maximum": 16 },
+        "fleecing_storage": {
+          "description": "The storage vzdump keeps its fleecing images on, where the provider frees the images of the VM that an interrupted backup left behind.",
+          "$ref": "#/$defs/storage_id"
+        }
       },
       "additionalProperties": false
     },

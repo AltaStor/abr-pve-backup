@@ -71,7 +71,8 @@ pvesm add abr abr --content backup --prune-backups keep-all=1
 A run file that carries its secrets itself is read as it is, so a root shell on the node can drive a run without the
 backup server. Write `/run/abr/backup-<vmid>.json` from `formats/examples/backup-9002.json`, mode 0600, with
 `task_user` set to `root@pam`, a run ID of its own, `expires` an hour ahead, the VM's disks as vzdump names them
-(`drive-scsi0`, ...), and the repository and its secrets. Then:
+(`drive-scsi0`, ...), `options.fleecing_storage` set to the storage of the `--fleecing` option below, and the
+repository and its secrets. Then:
 
 ```bash
 vzdump <vmid> --storage abr --mode snapshot --remove 0 --notification-mode legacy-sendmail \
