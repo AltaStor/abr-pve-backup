@@ -52,6 +52,22 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- A backup or restore into a repository the node cannot reach no longer starts
+  its task and fails only once vzdump has frozen the guest and made its
+  fleecing images, or once the restore has stopped the VM it replaces or
+  created a new one. abr-node-helper's new `check-repository` opens the
+  repository on its standard input with the secrets given with it, before
+  abr-core changes anything for the run: `abr-nbd-tool info` asks for the S3
+  bucket, or opens the top folder of the SMB share mounted read-only in a
+  private mount namespace. The answer gives the reason in the words the run
+  itself would use, and the check gives up after 90 s.
+- A share that does not mount is reported with mount's own error. The reason
+  no longer ends in mount.cifs's pointer to its manual page, which it prints
+  last after most errors. It separates the addresses mount.cifs could not
+  connect to from "Unable to find suitable address.", which mount.cifs runs
+  together on one line. A restore names the error instead of "no reason given".
+- abr-node-helper locks its memory on arm64 too. It called `mlockall` by its
+  amd64 number, which is `setfsuid` on arm64.
 - A backup or restore that installs or upgrades the package on a node no longer
   fails with "storage 'abr' does not exist" when it starts within seconds of the
   install. pve-manager's trigger reloads PVE's daemons once dpkg is done, and

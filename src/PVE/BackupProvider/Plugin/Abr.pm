@@ -22,7 +22,6 @@ package PVE::BackupProvider::Plugin::Abr;
 use strict;
 use warnings;
 
-use Config;
 use File::Copy qw(copy);
 use File::Path qw(make_path);
 use JSON::PP;
@@ -31,7 +30,8 @@ use Time::HiRes qw(time);
 
 use PVE::Tools qw(run_command);
 
-use PVE::BackupProvider::Plugin::Abr::Command qw(tool_keys backup_command nbdkit_command repository_wrapper);
+use PVE::BackupProvider::Plugin::Abr::Command
+    qw(tool_keys backup_command nbdkit_command repository_wrapper how_ended mount_failure tool_failure);
 use PVE::BackupProvider::Plugin::Abr::Fleecing qw(free_leftovers);
 use PVE::BackupProvider::Plugin::Abr::NbdDevice;
 use PVE::BackupProvider::Plugin::Abr::Process qw(secret_pipe spawn run_jobs);
@@ -98,17 +98,6 @@ sub info {
 
 sub provider_name {
     return 'AltaStor';
-}
-
-# How a process ended, from its wait status: with an exit code, or by a signal, which leaves no exit code.
-sub how_ended {
-    my ($name, $status) = @_;
-
-    return "$name ended by a signal" if !defined($status);
-    my $signal = $status & 127;
-    return "$name ended with exit code " . ($status >> 8) if !$signal;
-    my $signame = (split(' ', $Config{sig_name}))[$signal];
-    return "$name was ended by " . ($signame ? "SIG$signame" : "signal $signal");
 }
 
 sub describe_repository {
@@ -334,20 +323,7 @@ sub tool_done {
         $disk->{error} = 'stopped, since the backup was stopped';
         $self->info('warn', "$device: $disk->{error}");
     } else {
-        my $repository = $state->{run}->{repository};
-        my $code = defined($status) && !($status & 127) ? $status >> 8 : undef;
-        # The tool's last lines on standard error say why it ended, also when it was interrupted and its result says
-        # no more than "command failed". The first of them is often the cause, such as a repository that does not
-        # answer, and the last what failed with it.
-        my @said = map { s/^Error: //r } @{ $job->{errors} // [] };
-        my $said = @said ? join('; ', @said > 3 ? @said[-3 .. -1] : @said) : undef;
-        my $reason = $error // $said // (ref($tool) eq 'HASH' ? $tool->{error} : undef)
-            // how_ended('abr-nbd-tool', $status);
-        chomp($reason);
-        $reason = "mounting $repository->{smb}->{share} failed: " . ($job->{errors}->[-1] // 'no reason given')
-            if $repository->{smb} && defined($code)
-            && $code == $PVE::BackupProvider::Plugin::Abr::Command::MOUNT_FAILED;
-        $reason =~ s/^Error: //;
+        my $reason = tool_failure($state->{run}->{repository}, $status, $job->{errors}, $tool, $error);
         $disk->{status} = 'error';
         $disk->{error} = $reason;
         $state->{cause} //= $device;
@@ -566,15 +542,17 @@ sub restore_vm_init {
 sub nbdkit_failure {
     my ($restore, $status, $repository) = @_;
 
-    # Only what this nbdkit wrote: the log may hold an earlier restore of the same disk.
-    my @errors;
+    # Only what this nbdkit wrote: the log may hold an earlier restore of the same disk. A mount that failed wrote the
+    # log's last line, which says "mount error(N)" rather than "error:".
+    my (@lines, @errors);
     if (open(my $fh, '<', $restore->{log})) {
         seek($fh, $restore->{log_start}, 0);
-        @errors = map { s/^nbdkit: (?:[a-z]+\[[0-9]+\]: )?error: //r } grep { m/error:/ } map { chomp; $_ } <$fh>;
+        @lines = grep { length } map { chomp; $_ } <$fh>;
+        @errors = map { s/^nbdkit: (?:[a-z]+\[[0-9]+\]: )?error: //r } grep { m/error:/ } @lines;
         close($fh);
     }
     my $code = ($status & 127) ? undef : $status >> 8;
-    return "mounting $repository->{smb}->{share} failed: " . ($errors[-1] // 'no reason given')
+    return mount_failure($repository, \@lines)
         if $repository->{smb} && defined($code) && $code == $PVE::BackupProvider::Plugin::Abr::Command::MOUNT_FAILED;
     return join('; ', @errors[-3 .. -1]) if @errors > 3;
     return @errors ? join('; ', @errors) : how_ended('nbdkit', $status);

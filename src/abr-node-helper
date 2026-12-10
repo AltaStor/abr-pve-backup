@@ -30,6 +30,8 @@
 #                            the snapshot access and fleecing images, and with freeze the guest's frozen file systems
 #   hand-secrets BASE        keeps a run's secrets, read from standard input, in memory and hands them once to the
 #                            PVE task the run file names, over a Unix socket in /run/abr
+#   check-repository         whether this node reaches a repository, read with its secrets from standard input,
+#                            before abr-core starts a task that uses it
 #   nbd-devices              how many kernel NBD devices the node has and how many are in use
 #   cluster-info             the cluster's members, SSH host keys and API certificates from /etc/pve
 #   remove-token INVENTORY   removes the inventory's API token of abr@pve
@@ -540,6 +542,50 @@ sub peer_problem {
     return undef;
 }
 
+# mlockall(MCL_CURRENT | MCL_FUTURE), so that the secrets never go to swap. Its number differs between architectures:
+# on arm64, 151 is setfsuid.
+my %MLOCKALL = (x86_64 => 151, aarch64 => 230);
+
+sub lock_memory {
+    my $number = $MLOCKALL{ (POSIX::uname())[4] };
+    if (!defined($number)) {
+        note('warning', 'cannot lock memory on this architecture');
+        return;
+    }
+    syscall($number, 3) == 0 or note('warning', "cannot lock memory: $!");
+}
+
+# One JSON object on the first line of standard input, which may stay open after it.
+sub read_json_line {
+    my ($what) = @_;
+
+    binmode(STDIN);
+    my $line = '';
+    while ($line !~ m/\n/) {
+        my $got = sysread(STDIN, my $chunk, 4096);
+        fail("reading $what: $!") if !defined($got);
+        refuse("$what ended before their line did") if $got == 0;
+        $line .= $chunk;
+        refuse("$what are larger than " . ($MAX_SECRETS >> 10) . ' KiB') if length($line) > $MAX_SECRETS;
+    }
+    my ($json) = $line =~ m/^([^\n]*)\n/;
+    my $data = eval { JSON::PP->new->utf8->decode($json) };
+    refuse("$what are not a JSON object") if ref($data) ne 'HASH';
+    return $data;
+}
+
+# A run's secrets, each a known one with a valid value.
+sub checked_secrets {
+    my ($secrets) = @_;
+
+    refuse('the secrets are not a JSON object') if ref($secrets) ne 'HASH';
+    for my $key (keys %$secrets) {
+        refuse("unknown secret $key") if $key !~ m/^(?:key|secret_key|smb_password)$/;
+        refuse("secret $key has an invalid value") if ref($secrets->{$key}) || ($secrets->{$key} // '') !~ m/^$SECRET$/;
+    }
+    return $secrets;
+}
+
 # Keeps the secrets for one run and hands them to its task. They come on standard input as one JSON object; the
 # helper says {"state":"ready"} when the socket is there, and {"state":"handed"} once the task has taken them. It ends
 # when the task took them, when abr-core closes standard input, or when the run file expires.
@@ -549,25 +595,8 @@ sub hand_secrets {
     my ($base) = ($name // '') =~ m/^($RUN_BASE)$/ or refuse('hand-secrets needs a run name');
     my $task = expected_task($base);
 
-    # On amd64, mlockall(MCL_CURRENT | MCL_FUTURE): the secrets never go to swap.
-    syscall(151, 3) == 0 or note('warning', "cannot lock memory: $!");
-
-    binmode(STDIN);
-    my $line = '';
-    while ($line !~ m/\n/) {
-        my $got = sysread(STDIN, my $chunk, 4096);
-        fail("reading the secrets: $!") if !defined($got);
-        refuse('the secrets ended before their line did') if $got == 0;
-        $line .= $chunk;
-        refuse('the secrets are larger than ' . ($MAX_SECRETS >> 10) . ' KiB') if length($line) > $MAX_SECRETS;
-    }
-    my ($json) = $line =~ m/^([^\n]*)\n/;
-    my $secrets = eval { JSON::PP->new->utf8->decode($json) };
-    refuse('the secrets are not a JSON object') if ref($secrets) ne 'HASH';
-    for my $key (keys %$secrets) {
-        refuse("unknown secret $key") if $key !~ m/^(?:key|secret_key|smb_password)$/;
-        refuse("secret $key has an invalid value") if ref($secrets->{$key}) || ($secrets->{$key} // '') !~ m/^$SECRET$/;
-    }
+    lock_memory();
+    my $secrets = checked_secrets(read_json_line('the secrets'));
     my $reply = $JSON->encode({ run_id => $task->{run_id}, secrets => $secrets }) . "\n";
     undef $secrets;
 
@@ -626,6 +655,50 @@ sub hand_secrets {
     note('info', "secrets of $base: $outcome");
     answer({ state => $outcome });
     exit($outcome eq 'handed' ? 0 : 3);
+}
+
+# ---- the repository of a run ----------------------------------------------------------------------------------------
+
+# Whether this node reaches a repository, checked before abr-core starts a task that uses it, so that a repository the
+# node cannot reach fails the run before vzdump or qmrestore touches the VM, and before an in-place restore stops it.
+# The request is one JSON line on standard input, {"repository": ..., "secrets": ...}, with the repository as a run file
+# names it and the secrets as hand-secrets takes them. The check is the package's, which opens the repository as a run
+# would; the answer says whether the node reaches it and, when not, why, in the words the run itself would use.
+sub check_repository {
+    lock_memory();
+    my $request = read_json_line('the request and its secrets');
+    refuse('the request names no repository') if ref($request->{repository}) ne 'HASH';
+    my $secrets = checked_secrets($request->{secrets} // {});
+
+    my ($where, $reason);
+    eval {
+        require PVE::BackupProvider::Plugin::Abr::Check;
+        require PVE::BackupProvider::Plugin::Abr::RunFile;
+        # Where the package's binaries are, and where the share is mounted, under the scratch root of the tests too.
+        no warnings 'once';
+        $PVE::BackupProvider::Plugin::Abr::Command::LIB_DIR = "$ROOT/usr/lib/abr";
+        $PVE::BackupProvider::Plugin::Abr::Command::MOUNT_POINT = "$RUN_DIR/mnt";
+        my $repository
+            = PVE::BackupProvider::Plugin::Abr::RunFile::load_repository({ repository => $request->{repository} });
+        $where = $repository->{s3} ? "S3 bucket $repository->{folder}"
+            : $repository->{smb} ? "share $repository->{smb}->{share}" : "folder $repository->{folder}";
+        ensure_run_dir();
+        $reason = PVE::BackupProvider::Plugin::Abr::Check::check_repository($repository, $secrets);
+    };
+    undef $secrets;
+    undef $request;
+    if (my $error = $@) {
+        chomp($error);
+        $error =~ s/^run file: //;
+        fail('checking the repository failed: ' . $error);
+    }
+    if (defined($reason)) {
+        note('warning', "this node does not reach $where: $reason");
+        answer({ reachable => JSON::PP::false, reason => $reason });
+        return;
+    }
+    note('info', "this node reaches $where");
+    answer({ reachable => JSON::PP::true });
 }
 
 # ---- the package ----------------------------------------------------------------------------------------------------
@@ -848,6 +921,7 @@ my %commands = (
     'clean-restore' => \&clean_restore,
     'clean-backup' => \&clean_backup,
     'hand-secrets' => \&hand_secrets,
+    'check-repository' => \&check_repository,
     'nbd-devices' => \&nbd_devices,
     'cluster-info' => \&cluster_info,
     'remove-token' => \&remove_token,

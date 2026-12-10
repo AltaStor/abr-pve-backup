@@ -2,8 +2,8 @@
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
 # Control of runs and what goes wrong around them: a stop from the backup server, the backup server restarted during a
-# run, a lost result file, a package upgrade, a tool or the provider killed, a revoked API token, an HA migration and
-# a guest without its agent.
+# run, a lost result file, a package upgrade, a tool or the provider killed, a revoked API token, an HA migration,
+# a guest without its agent, and a node that cannot reach the repository.
 
 import functools
 import glob
@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import time
+import urllib.parse
 
 from cases import case
 from cases_restore import expect_clean, wait_for_text
@@ -610,3 +611,89 @@ def control_node_unreachable(lab):
         restore_new(lab, vm, again, vm.expected["2"], f"backup once {node.name} is back", node.name,
                     lab.storages["zfs"]["name"], network=False)
         return notes_of(first, failed, again)
+
+
+def repository_address(lab, key):
+    """The host and the TCP ports a node reaches a repository of the config on."""
+    info = lab.abr.run("repo", "info", "--name", lab.repository(key))
+    if info.get("type") == "s3":
+        endpoint = urllib.parse.urlsplit(str(info.get("endpoint_url") or ""))
+        return endpoint.hostname, str(endpoint.port or (443 if endpoint.scheme == "https" else 80))
+    return str(info.get("server") or ""), "139,445"
+
+
+def tasks_since(node, typefilter, since, vmid=None):
+    """The UPIDs of the node's tasks of a type that started at or after since, by the node's clock."""
+    params = {"typefilter": typefilter, "since": since, "limit": 100}
+    if vmid:
+        params["vmid"] = vmid
+    return [str(item.get("upid")) for item in node.pvesh("get", f"/nodes/{node.name}/tasks", **params) or []]
+
+
+def expect_refused(lab, session, what, node, repository):
+    """A session that failed before its PVE task started, because the node could not reach the repository."""
+    reason = session_failure(session)
+    lab.log(f"  {what}: {session.get('state')}: {reason[:240]}")
+    if session.get("state") != "failed":
+        raise CheckFailed(f"{what} ended {session.get('state')}, expected failed")
+    if f"Node {node.name} cannot reach repository {repository}" not in reason:
+        raise CheckFailed(f"{what} does not say that {node.name} cannot reach {repository}: {reason[:300]}")
+
+
+@case("control-repository-unreachable", "backups and restores whose node cannot reach the repository fail before their "
+      "PVE task starts, naming the node and the cause; the next backup is incremental", "control")
+def control_repository_unreachable(lab):
+    notes = []
+    for key in ("smb", "s3"):
+        repository = lab.repository(key)
+        with vm_with_job(lab, f"crepo{key}", "lvmthin", repository_key=key) as vm:
+            node = vm.node
+            storage = lab.storages["lvmthin"]["name"]
+            vm.write("a", data_mib=16)
+            vm.remember("1")
+            first = backup(lab, vm, f"{key}: full", "Full")
+            host, ports = repository_address(lab, key)
+            rule = f"OUTPUT -d {host} -p tcp -m multiport --dports {ports} -j DROP"
+            # The timer lifts the block even when this script stops; it is armed before the block.
+            node.sh(f"systemd-run --quiet --unit abr-m5-unblock-repo --on-active=1200 /usr/sbin/iptables -D {rule}")
+            node.sh(f"iptables -I {rule}")
+            lab.log(f"  {node.name} drops its traffic to {repository} at {host}, TCP {ports}")
+            try:
+                since = int(node.sh("date +%s").strip())
+                started = time.monotonic()
+                failed = lab.abr.run_job(vm.job, expect=None, timeout=900)
+                expect_refused(lab, failed, f"{key}: backup after {int(time.monotonic() - started)} s", node,
+                               repository)
+                if tasks_since(node, "vzdump", since, vm.vmid):
+                    raise CheckFailed(f"{key}: the backup started vzdump: {tasks_since(node, 'vzdump', since)}")
+                if fleecing_images(node, storage, vm.vmid):
+                    raise CheckFailed(f"{key}: the backup made fleecing images {fleecing_images(node, storage, vm.vmid)}")
+
+                name = f"{vm.name}-unreachable"
+                refused = lab.abr.restore(point_of(first), "--new-name", name, "--target-inventory",
+                                          lab.abr.inventory, "--target-host", node.name, "--datastore", storage,
+                                          expect="failed", timeout=900)
+                expect_refused(lab, refused, f"{key}: restore to a new VM", node, repository)
+                if any(str(item.get("name")) == name for item in lab.vms().values()):
+                    raise CheckFailed(f"{key}: the restore created VM {name}")
+
+                refused = lab.abr.restore(point_of(first), "--in-place", "--force", expect="failed", timeout=900)
+                expect_refused(lab, refused, f"{key}: restore in place", node, repository)
+                if vm.status().get("status") != "running":
+                    raise CheckFailed(f"{key}: the in-place restore stopped VM {vm.vmid}")
+                if tasks_since(node, "qmrestore", since):
+                    raise CheckFailed(f"{key}: a restore started qmrestore: {tasks_since(node, 'qmrestore', since)}")
+                left = node.leftovers()
+                if left:
+                    raise CheckFailed(f"{key}: the refused runs left {left}")
+            finally:
+                node.run(f"iptables -D {rule}", check=False)
+                node.run("systemctl stop abr-m5-unblock-repo.timer", check=False)
+
+            vm.write("b", data_mib=8)
+            vm.remember("2")
+            again = backup(lab, vm, f"{key}: once the repository is reachable", "Incremental")
+            restore_new(lab, vm, again, vm.expected["2"], f"{key}: the incremental", node.name, storage,
+                        network=False)
+            notes += notes_of(first, failed, again)
+    return notes

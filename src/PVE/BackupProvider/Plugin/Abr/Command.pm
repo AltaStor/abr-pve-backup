@@ -3,9 +3,10 @@
 
 package PVE::BackupProvider::Plugin::Abr::Command;
 
-# The command lines the provider runs: abr-nbd-tool for the backup of a disk, nbdkit with nbdkit-abr-plugin to serve
-# one for a restore, and the wrapper that first mounts an SMB share in a private mount namespace. Every value comes
-# from a run file that RunFile checked, or from PVE through a pattern, so the lines are free of taint.
+# The command lines the provider runs: abr-nbd-tool for the backup of a disk and for the check of a repository, nbdkit
+# with nbdkit-abr-plugin to serve a disk for a restore, and the wrapper that first mounts an SMB share in a private
+# mount namespace; and why such a command failed. Every value comes from a run file that RunFile checked, or from PVE
+# through a pattern, so the lines are free of taint.
 #
 # Secrets never appear on a command line. abr-nbd-tool reads its keys on standard input; nbdkit and mount.cifs read
 # theirs from pipes, whose descriptor numbers the caller passes in.
@@ -13,9 +14,11 @@ package PVE::BackupProvider::Plugin::Abr::Command;
 use strict;
 use warnings;
 
+use Config;
 use Exporter qw(import);
 
-our @EXPORT_OK = qw(tool_keys backup_command nbdkit_command repository_wrapper);
+our @EXPORT_OK = qw(tool_keys backup_command check_command nbdkit_command repository_wrapper how_ended mount_failure
+    tool_failure);
 
 # Where the package installs the binaries, and where each process mounts an SMB share. Tests change both.
 our $LIB_DIR = '/usr/lib/abr';
@@ -85,14 +88,37 @@ sub backup_command {
         push @cmd, '--retention', $immutability->{retention_days} if defined($immutability->{retention_days});
         push @cmd, '--retention-till', $immutability->{retention_till} if defined($immutability->{retention_till});
     }
-    if (my $s3 = $repository->{s3}) {
-        push @cmd, '--endpoint', $s3->{endpoint} if defined($s3->{endpoint});
-        push @cmd, '--region', $s3->{region} if defined($s3->{region});
-        push @cmd, '--access-key', $s3->{access_key} if defined($s3->{access_key});
-        push @cmd, '--path-style' if $s3->{path_style};
-        push @cmd, '--no-verify-tls' if !$s3->{verify_tls};
-    }
+    push @cmd, s3_options($repository->{s3});
     push @cmd, '--bwlimit', $options->{bwlimit} if defined($options->{bwlimit});
+    return \@cmd;
+}
+
+# abr-nbd-tool's options for an S3 repository; none for the others.
+sub s3_options {
+    my ($s3) = @_;
+
+    return () if !$s3;
+    my @options;
+    push @options, '--endpoint', $s3->{endpoint} if defined($s3->{endpoint});
+    push @options, '--region', $s3->{region} if defined($s3->{region});
+    push @options, '--access-key', $s3->{access_key} if defined($s3->{access_key});
+    push @options, '--path-style' if $s3->{path_style};
+    push @options, '--no-verify-tls' if !$s3->{verify_tls};
+    return @options;
+}
+
+#
+# The check of a repository: abr-nbd-tool's info, which opens the repository as a backup opens it and writes nothing.
+# It opens the bucket on S3, and the top folder of the share on SMB, since the folders of a run do not exist before its
+# first backup creates them. keys says whether the secret key comes on standard input.
+#
+sub check_command {
+    my ($repository, %opts) = @_;
+
+    my @cmd = (nbd_tool(), 'info', '--json');
+    push @cmd, '--stdin-keys' if $opts{keys};
+    push @cmd, '--mode', $repository->{mode}, '--folder', $repository->{smb} ? $MOUNT_POINT : $repository->{folder};
+    push @cmd, s3_options($repository->{s3});
     return \@cmd;
 }
 
@@ -144,6 +170,46 @@ sub repository_wrapper {
     my $wrapped = ['unshare', '--mount', '--', 'bash', '-c', $MOUNT_WRAPPER, 'abr-mount',
                    $password_fd, $smb->{share}, $MOUNT_POINT, join(',', @options), @cmd];
     return ($wrapped, { PASSWD_FD => $password_fd });
+}
+
+# How a process ended, from its wait status: with an exit code, or by a signal, which leaves no exit code.
+sub how_ended {
+    my ($name, $status) = @_;
+
+    return "$name ended by a signal" if !defined($status);
+    my $signal = $status & 127;
+    return "$name ended with exit code " . ($status >> 8) if !$signal;
+    my $signame = (split(' ', $Config{sig_name}))[$signal];
+    return "$name was ended by " . ($signame ? "SIG$signame" : "signal $signal");
+}
+
+# Why the mount wrapper could not mount the share, from the last line mount wrote before its pointer to the manual,
+# which mount.cifs adds after most errors. mount.cifs writes "could not connect to <address>" for each address it tried
+# and then "Unable to find suitable address." on the same line, which the reason separates.
+sub mount_failure {
+    my ($repository, $lines) = @_;
+
+    my ($said) = reverse(grep { !m/^Refer to the mount\.cifs\(8\) manual page/ } @$lines);
+    $said //= 'no reason given';
+    $said =~ s/(?<=\S)(?=mount error\(|Unable to find suitable address)/; /g;
+    return "mounting $repository->{smb}->{share} failed: $said";
+}
+
+# Why abr-nbd-tool failed, from its wait status, the lines it wrote on standard error, its JSON result, and the error
+# that kept it from starting. Its last lines on standard error say most, also when it was interrupted and its result
+# says no more than "command failed": the first of them is often the cause, such as a repository that does not
+# answer, and the last what failed with it.
+sub tool_failure {
+    my ($repository, $status, $errors, $tool, $error) = @_;
+
+    my $code = defined($status) && !($status & 127) ? $status >> 8 : undef;
+    return mount_failure($repository, $errors // []) if $repository->{smb} && defined($code) && $code == $MOUNT_FAILED;
+    my @said = map { s/^Error: //r } @{ $errors // [] };
+    my $reason = $error // (@said ? join('; ', @said > 3 ? @said[-3 .. -1] : @said) : undef)
+        // (ref($tool) eq 'HASH' ? $tool->{error} : undef) // how_ended('abr-nbd-tool', $status);
+    chomp($reason);
+    $reason =~ s/^Error: //;
+    return $reason;
 }
 
 1;

@@ -118,6 +118,7 @@ A test VM has a system disk from the image and a data disk of 1 GiB or more, bot
 | control | `control-no-agent` | A guest whose agent does not answer is backed up crash consistent |
 | control | `control-freeze-failed` | A guest whose freeze fails is backed up with a warning, and thawed |
 | control | `control-node-unreachable` | A node the backup server cannot reach fails the run with its address; it works again once reachable |
+| control | `control-repository-unreachable` | Backups and restores, new and in place, whose node cannot reach the SMB or S3 repository fail before their PVE task starts, naming the node and the cause; the VM keeps running, and the next backup is incremental |
 
 ## How a restore is checked
 

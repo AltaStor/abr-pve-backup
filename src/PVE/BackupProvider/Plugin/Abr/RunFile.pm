@@ -24,7 +24,7 @@ use Socket qw(SOCK_STREAM);
 use POSIX qw(strftime);
 use Time::Local qw(timegm);
 
-our @EXPORT_OK = qw(load_run write_result current_task now);
+our @EXPORT_OK = qw(load_run load_repository write_result current_task now);
 
 # The owner a run file must have. Tests run as another user and change it.
 our $OWNER_UID = 0;

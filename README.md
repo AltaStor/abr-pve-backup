@@ -113,6 +113,7 @@ later, so the key can install the package there. The package carries the copy ab
 | `clean-backup BASE [freeze]` | Repairs what the backup's task left on its VM when it was killed, see below |
 | `clean-restore BASE` | Releases what the restore's task left behind when it was killed, see below |
 | `hand-secrets BASE` | Keeps the run's secrets and hands them once to its task, see below |
+| `check-repository` | Whether this node reaches the repository on standard input, with its secrets, see below |
 | `nbd-devices` | `nbds_max` of the `nbd` module and how many devices are in use |
 | `cluster-info` | `/etc/pve/.members`, each member's `ssh_known_hosts` and `pveproxy-ssl.pem`, the root CA, the node's public SSH host keys |
 | `remove-token INVENTORY` | Removes the inventory's token `abr@pve!altastor-<id>` with `pveum` |
@@ -148,6 +149,17 @@ it asks for the run's ID. Anyone else gets nothing and the offer stands. After t
 file's `expires`, removing the socket either way. The task keeps the secrets in memory for as long as it runs, because
 a restore reads its restore file in two provider objects: qemu-server makes one to check the guest config and another
 to restore the disks.
+
+**The repository of a run.** Before it changes anything for a run, abr-core runs `check-repository` with one JSON
+line on standard input, `{"repository": ..., "secrets": ...}`: the repository as the run file names it, which passes
+the provider's own checks, and the secrets as `hand-secrets` takes them. The package's `Check.pm` opens the repository
+as the run would, with `abr-nbd-tool info`, which writes nothing: it asks for the S3 bucket and its Object Lock
+settings with the secret key, or mounts the SMB share read-only in a private mount namespace with the run's account
+and options and opens its top folder, since the folders of the run may not exist before its first backup. The answer
+is `{"reachable": true}`, or `{"reachable": false, "reason": ...}` with the reason the run itself would give, such as
+"mounting //server/share failed: mount error(115): ...". A repository that does not answer within 90 s is not
+reachable either. abr-core then fails the run before vzdump freezes the guest and makes its fleecing images, and
+before a restore stops the VM it replaces or creates a new one.
 
 **What a killed restore leaves.** A restore task killed outright, by the OOM killer or `kill -9`, runs none of the
 provider's cleanup: its NBD devices stay attached to an nbdkit that is gone, and its VM stays locked `create`, which

@@ -95,11 +95,14 @@ The backup server never writes to the node itself: everything goes through `abr-
 its SSH key, and the run's task starts with the inventory's API token. A test can do the same with that key:
 
 1. `put-run backup-<vmid>.json`, with the run file on standard input and no `secrets` in it;
-2. `hand-secrets backup-<vmid>`, with the secrets as one JSON line on standard input, `{"key": ..., "smb_password":
+2. `check-repository`, with `{"repository": ..., "secrets": ...}` as one JSON line on standard input, the repository
+   as the run file has it; it answers `{"reachable": true}`, or `false` with the `reason`, and then the run goes no
+   further;
+3. `hand-secrets backup-<vmid>`, with the secrets as one JSON line on standard input, `{"key": ..., "smb_password":
    ...}`; it answers `{"state":"ready"}` and stays as long as its SSH channel is open;
-3. `POST /nodes/<node>/vzdump` with the token whose user the run file names in `task_user`; the helper says
+4. `POST /nodes/<node>/vzdump` with the token whose user the run file names in `task_user`; the helper says
    `{"state":"handed"}` once the task took the secrets;
-4. when the task has ended, `get-result backup-<vmid>.result.json` and `remove-run backup-<vmid>`.
+5. when the task has ended, `get-result backup-<vmid>.result.json` and `remove-run backup-<vmid>`.
 
 A restore is the same with `restore-<vmid>-<ctime>` and `POST /nodes/<node>/qemu` with `archive` and `unique=1`. The
 secrets are offered for the VM the restore writes, `target_vmid`, not for the source VM.

@@ -3,14 +3,16 @@
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
 # Command lines: abr-nbd-tool for a backup and nbdkit for a restore take every setting of the run file, and no secret
-# ever appears on them; an SMB repository runs them through the mount wrapper.
+# ever appears on them; an SMB repository runs them through the mount wrapper. The check of a repository opens it with
+# the same settings, and a failure says why in the same words for both.
 
 use strict;
 use warnings;
 
 use Test::More;
 
-use PVE::BackupProvider::Plugin::Abr::Command qw(tool_keys backup_command nbdkit_command repository_wrapper);
+use PVE::BackupProvider::Plugin::Abr::Command
+    qw(tool_keys backup_command check_command nbdkit_command repository_wrapper mount_failure tool_failure);
 
 my $s3 = {
     repository => {
@@ -76,6 +78,44 @@ subtest 'a full to an SMB share' => sub {
     like($wrapped->[10], qr/,ro$/, 'read-only for a restore');
     my ($plain, $none) = repository_wrapper($s3->{repository}, undef, 1, 'true');
     is_deeply([$plain, $none], [['true'], {}], 'S3 needs no mount');
+};
+
+subtest 'the check of a repository' => sub {
+    is_deeply(check_command($s3->{repository}, keys => 1), [
+        '/usr/lib/abr/abr-nbd-tool', 'info', '--json', '--stdin-keys', '--mode', 's3', '--folder', 'abr-backups',
+        '--endpoint', 'https://s3.example.com:9000', '--region', 'us-east-1', '--access-key', 'ACCESS',
+        '--path-style', '--no-verify-tls',
+    ], 'S3: the bucket with the settings of a backup, and no path');
+    is(line(check_command($smb->{repository})),
+       '/usr/lib/abr/abr-nbd-tool info --json --mode file --folder /run/abr/mnt',
+       'SMB: the top folder of the share, since the folders of the run may not exist yet');
+};
+
+subtest 'why a tool failed' => sub {
+    my @unreachable = ("S3 bucket 'b' is not accessible: curlCode: 28", 'Failed to initialize backup manager!',
+                       "Error: failed to initialize 's3' backup storage at 'b'");
+    is(tool_failure($s3->{repository}, 1 << 8, ['Warning: slow', @unreachable], undef),
+       "S3 bucket 'b' is not accessible: curlCode: 28; Failed to initialize backup manager!; "
+       . "failed to initialize 's3' backup storage at 'b'", 'the last three lines on standard error');
+    is(tool_failure($s3->{repository}, 1 << 8, [], { error => 'no bitmap' }), 'no bitmap',
+       'without them, the error of the JSON result');
+    is(tool_failure($s3->{repository}, 9, []), 'abr-nbd-tool was ended by SIGKILL', 'or how it ended');
+    is(tool_failure($s3->{repository}, undef, [], undef, "cannot fork\n"), 'cannot fork',
+       'and first the error that kept it from starting');
+
+    my $refused = 'mount error(13): Permission denied';
+    is(tool_failure($smb->{repository}, 32 << 8, [$refused, 'Refer to the mount.cifs(8) manual page (e.g. man '
+                    . 'mount.cifs) and kernel log messages (dmesg)']),
+       "mounting //backup.example.com/share failed: $refused",
+       'a failed mount names the share and mount\'s error, not its pointer to the manual');
+    is(mount_failure($smb->{repository},
+                     ['mount error(115): could not connect to 192.0.2.7mount error(115): could not connect to '
+                      . '192.0.2.8Unable to find suitable address.']),
+       'mounting //backup.example.com/share failed: mount error(115): could not connect to 192.0.2.7; '
+       . 'mount error(115): could not connect to 192.0.2.8; Unable to find suitable address.',
+       'mount.cifs\'s run-on line is split into its parts');
+    is(mount_failure($smb->{repository}, []), 'mounting //backup.example.com/share failed: no reason given',
+       'and without a line it says so');
 };
 
 subtest 'nbdkit for a restore' => sub {

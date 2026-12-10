@@ -4,7 +4,8 @@
 #
 # abr-node-helper, run under a scratch root with stand-ins for dpkg, apt-get, pveum, nbd-client and qm: each command
 # does what it should with valid requests and refuses the rest, a run's secrets go only to the task the run file names,
-# and what a killed restore leaves is released only once its task is gone.
+# what a killed restore leaves is released only once its task is gone, and the repository of a run is checked with its
+# secrets before its task starts.
 
 use strict;
 use warnings;
@@ -646,6 +647,60 @@ subtest 'hand-off refusals' => sub {
     is((helper(encode_json({ password => 'x' }) . "\n", 'hand-secrets', 'backup-9002'))[0], 2, 'an unknown secret');
     is((helper(encode_json({ key => "a\nb" }) . "\n", 'hand-secrets', 'backup-9002'))[0], 2, 'a broken value');
     is((helper(encode_json($SECRETS), 'hand-secrets', 'backup-9002'))[0], 2, 'secrets without their line end');
+};
+
+# ---- the repository of a run ----------------------------------------------------------------------------------------
+
+# A request to check a repository, as one JSON line.
+sub check_request {
+    my ($repository, $secrets) = @_;
+    return encode_json({ repository => $repository, secrets => $secrets }) . "\n";
+}
+
+subtest 'a repository is checked with its secrets' => sub {
+    my $s3 = { mode => 's3', folder => 'abr-backups', path => 'job/9004/session',
+               s3 => { endpoint => 'http://s3.example.com:9000', access_key => 'ACCESS' } };
+    is((helper(check_request($s3, {}), 'check-repository', 'backup-9004'))[0], 2, 'refused with an argument');
+    is((helper(encode_json({ secrets => {} }) . "\n", 'check-repository'))[0], 2, 'refused without a repository');
+    is((helper(check_request($s3, { password => 'x' }), 'check-repository'))[0], 2, 'refused with an unknown secret');
+    is((helper(check_request($s3, {}) =~ s/\n$//r, 'check-repository'))[0], 2, 'refused without the line end');
+
+    # The check is the package's: its modules, its abr-nbd-tool, and stand-ins for unshare and mount.
+    local @PERL_OPTIONS = map { '-I' . ($FindBin::Bin =~ m/^(.*)$/)[0] . "/$_" } ('../src', 'lib');
+    local $ENV{ABR_TEST_DIR} = "$ROOT/tool";
+    make_path("$ROOT/tool", "$ROOT/usr/lib/abr");
+    symlink(($FindBin::Bin =~ m/^(.*)$/)[0] . '/bin/abr-nbd-tool', "$ROOT/usr/lib/abr/abr-nbd-tool");
+    write_text("$ROOT/bin/unshare", "#!/bin/sh\nshift 2\nexec \"\$@\"\n", 0755);
+    write_text("$ROOT/bin/mount", <<'EOF', 0755);
+#!/bin/sh
+eval "cat <&$PASSWD_FD" > "$ABR_TEST_DIR/mount-password"
+case $3 in *unreachable*)
+    printf 'mount error(115): could not connect to 192.0.2.7Unable to find suitable address.\n' >&2
+    exit 1 ;;
+esac
+EOF
+
+    is_deeply(answer_of(check_request($s3, { secret_key => 'the-secret' }), 'check-repository'),
+              { reachable => JSON::PP::true }, 'an S3 bucket the node reaches');
+    is(read_text("$ROOT/tool/keys-info"), "secret-key\n", 'abr-nbd-tool got the secret key');
+
+    my $answer = answer_of(check_request({ %$s3, folder => 'unreachable-bucket' }, { secret_key => 'the-secret' }),
+                           'check-repository');
+    is($answer->{reachable}, JSON::PP::false, 'one it cannot reach');
+    like($answer->{reason}, qr/^S3 bucket 'unreachable-bucket' is not accessible at endpoint .*; failed to initialize/,
+         'and why, in the words of a backup');
+
+    my $smb = { mode => 'file', folder => 'abr/job/9004', path => 'session',
+                smb => { share => '//unreachable.example.com/share', username => 'backup' } };
+    is_deeply(answer_of(check_request($smb, { smb_password => 'the-password' }), 'check-repository'),
+              { reachable => JSON::PP::false, reason => 'mounting //unreachable.example.com/share failed: '
+                . 'mount error(115): could not connect to 192.0.2.7; Unable to find suitable address.' },
+              'a share the node cannot mount');
+    is(read_text("$ROOT/tool/mount-password"), 'the-password', 'which mount tried with the password given');
+
+    my ($code, undef, $stderr) = helper(check_request({ %$s3, folder => 'Not A Bucket' }, {}), 'check-repository');
+    is($code, 1, 'a repository that does not pass the provider\'s checks fails');
+    like($stderr, qr/checking the repository failed: repository.folder has an invalid value/, 'and says why');
 };
 
 done_testing();
