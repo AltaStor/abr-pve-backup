@@ -12,6 +12,12 @@ package PVE::BackupProvider::Plugin::Abr;
 #
 # Progress and outcome go to a result file next to the run file. The run file holds the secrets and is deleted when
 # the task ends; the result file is abr-core's to read and delete.
+#
+# abr-core stops a backup through the provider rather than by stopping its task: it leaves a stop file next to the run
+# file, and the provider fails the backup at its next step. vzdump then takes its own error path, which thaws the guest,
+# removes the snapshot access and the fleecing images, and unlocks the VM. A stopped task gets SIGKILL 5 s after
+# SIGTERM, and vzdump takes SIGTERM during a guest freeze for a failed freeze and goes on, so a stop of the task can
+# kill it before any of that runs.
 
 use strict;
 use warnings;
@@ -136,6 +142,26 @@ sub job_init {
     return;
 }
 
+# Why the run was stopped, when abr-core has left a stop file for this run; undef otherwise. A stop file of another run
+# of the VM, which an earlier session left, does not stop this one.
+sub stop_requested {
+    my ($state) = @_;
+
+    my $file = $state->{stop_file} // return undef;
+    open(my $fh, '<', $file) or return undef;
+    my $run_id = <$fh> // '';
+    close($fh);
+    chomp($run_id);
+    return $run_id eq $state->{run}->{run_id} ? 'the backup was stopped from AltaStor' : undef;
+}
+
+sub check_stop {
+    my ($state) = @_;
+
+    my $reason = stop_requested($state) // return;
+    die "$reason\n";
+}
+
 sub job_cleanup {
     return;
 }
@@ -173,6 +199,7 @@ sub backup_init {
     my $state = {
         run => $run,
         result_file => "$RUN_DIR/backup-$vmid.result.json",
+        stop_file => "$RUN_DIR/backup-$vmid.stop",
         result => {
             format => 'abr-pve-result',
             version => 1,
@@ -198,6 +225,7 @@ sub backup_init {
     write_result($state->{result_file}, $state->{result});
     $self->info('info', "run $run->{run_id}: backup of VM $vmid to " . describe_repository($run->{repository})
         . " with abr-nbd-tool $version");
+    check_stop($state);
     $self->free_fleecing_leftovers($state, $vmid);
     return { 'archive-name' => $name };
 }
@@ -226,6 +254,7 @@ sub backup_vm_query_incremental {
     my ($self, $vmid, $volumes) = @_;
 
     my $state = $self->{guests}->{$vmid} or die "no backup of VM $vmid in progress\n";
+    check_stop($state);
     my $run = $state->{run};
     my $result = $state->{result};
     my $modes = {};
@@ -300,6 +329,10 @@ sub tool_done {
         $disk->{status} = 'error';
         $disk->{error} = "stopped, since $job->{stopped_by} failed";
         $self->info('warn', "$device: $disk->{error}");
+    } elsif ($job->{stopped}) {
+        $disk->{status} = 'error';
+        $disk->{error} = 'stopped, since the backup was stopped';
+        $self->info('warn', "$device: $disk->{error}");
     } else {
         my $repository = $state->{run}->{repository};
         my $code = defined($status) && !($status & 127) ? $status >> 8 : undef;
@@ -328,6 +361,8 @@ sub backup_vm {
     my ($self, $vmid, $guest_config, $volumes, $info) = @_;
 
     my $state = $self->{guests}->{$vmid} or die "no backup of VM $vmid in progress\n";
+    # A stop during the guest freeze, which vzdump runs after the bitmap query, ends the backup here.
+    check_stop($state);
     my $run = $state->{run};
     my $result = $state->{result};
     $result->{guest_config} = "$guest_config";
@@ -383,6 +418,7 @@ sub backup_vm {
             $job->{disk}->{error} = $why eq 'stopped' ? 'not started, since the backup was stopped'
                 : "not started, since $failed failed";
         },
+        stop => sub { stop_requested($state) },
     );
     write_result($state->{result_file}, $result);
 

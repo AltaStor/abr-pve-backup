@@ -39,6 +39,10 @@ All files live in `/run/abr` on the node: tmpfs, directory mode 0700, owner root
    any run file left over (`remove-run`). A run
    the provider refused leaves its run file behind, and an old result file may still carry the previous run's ID.
 
+To stop a backup, abr-core has the helper write `backup-<vmid>.stop` (`stop-run`), which holds the run's ID and a
+newline. The provider fails the backup at its next step when the file names its run, so that vzdump cleans up after
+itself; `put-run` and `remove-run` remove the file.
+
 ## Checks the provider makes
 
 The provider refuses the run with a clear task error when any check fails:

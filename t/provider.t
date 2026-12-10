@@ -257,6 +257,61 @@ subtest 'fleecing images an interrupted backup left behind' => sub {
     $provider->backup_cleanup(9002, 'qemu', 0, { error => "stopped\n" });
 };
 
+subtest 'a stop from AltaStor' => sub {
+    local $0 = task('vzdump', 9002);
+    # The stop file the node helper writes for abr-core: the ID of the run to stop.
+    my $stop = sub {
+        open(my $fh, '>', "$RUN/backup-9002.stop") or die "cannot write the stop file: $!";
+        print {$fh} "$_[0]\n";
+        close($fh);
+    };
+
+    backup_run('drive-scsi0' => { name => 'vm9002-scsi0', bitmap => 'use' });
+    $stop->('run-0');
+    is_deeply($provider->backup_init(9002, 'qemu', 1795468000), { 'archive-name' => '9002/qemu-1795468000' },
+              'a stop file of an earlier run stops nothing');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "stopped\n" });
+
+    backup_run('drive-scsi0' => { name => 'vm9002-scsi0', bitmap => 'use' });
+    $stop->('run-1');
+    eval { $provider->backup_init(9002, 'qemu', 1795468000) };
+    is($@, "the backup was stopped from AltaStor\n", 'a stop before the backup starts fails backup_init');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => $@ });
+    my $result = read_json("$RUN/backup-9002.result.json");
+    is_deeply([$result->{status}, $result->{error}], ['error', 'the backup was stopped from AltaStor'],
+              'which the result says');
+    unlink("$RUN/backup-9002.stop");
+
+    backup_run('drive-scsi0' => { name => 'vm9002-scsi0', bitmap => 'use' });
+    $provider->backup_init(9002, 'qemu', 1795468001);
+    $stop->('run-1');
+    eval { $provider->backup_vm_query_incremental(9002, { 'drive-scsi0' => $sizes{'drive-scsi0'} }) };
+    is($@, "the backup was stopped from AltaStor\n", 'a stop before the bitmap query fails it');
+    eval { $provider->backup_vm(9002, "bios: ovmf\n", { 'drive-scsi0' => $volumes{'drive-scsi0'} }, {}) };
+    is($@, "the backup was stopped from AltaStor\n", 'a stop during the guest freeze fails backup_vm');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => $@ });
+    unlink("$RUN/backup-9002.stop");
+
+    backup_run('drive-scsi0' => { name => 'vm9002-scsi0-slow', bitmap => 'use' });
+    $provider->backup_init(9002, 'qemu', 1795468002);
+    $provider->backup_vm_query_incremental(9002, { 'drive-scsi0' => $sizes{'drive-scsi0'} });
+    my $writer = fork() // die "fork: $!";
+    if (!$writer) {
+        sleep(1);
+        $stop->('run-1');
+        POSIX::_exit(0);
+    }
+    my $start = time();
+    eval { $provider->backup_vm(9002, "bios: ovmf\n", { 'drive-scsi0' => $volumes{'drive-scsi0'} }, {}) };
+    waitpid($writer, 0);
+    is($@, "the backup was stopped from AltaStor\n", 'a stop while the tool runs fails backup_vm');
+    ok(time() - $start < 10, 'which stops the tool rather than waiting for it');
+    is(read_json("$RUN/backup-9002.result.json")->{disks}->{'drive-scsi0'}->{error},
+       'stopped, since the backup was stopped', 'the disk says why it stopped');
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => $@ });
+    unlink("$RUN/backup-9002.stop");
+};
+
 subtest 'backups AltaStor did not start' => sub {
     local $0 = task('vzdump', 9003);
     eval { $provider->backup_init(9003, 'qemu', 1795467995) };

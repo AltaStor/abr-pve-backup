@@ -161,6 +161,10 @@ sub spawn {
 # signal would kill them at once, so they get one only when they have not ended after $STOP_GRACE seconds, and
 # SIGKILL after $STOP_KILL.
 #
+# $opts{stop}, when given, is asked between reads whether to stop without a signal; it returns the reason, which
+# run_jobs dies with once the jobs have ended. The running jobs get SIGTERM at once, since nothing else signalled them,
+# and SIGKILL after $STOP_KILL. Either way, every job that was still running at the stop has stopped set.
+#
 sub run_jobs {
     my ($jobs, %opts) = @_;
 
@@ -170,7 +174,7 @@ sub run_jobs {
     my $select = IO::Select->new();
     my $stopping = 0;
 
-    my ($interrupted, $signalled, $killed);
+    my ($interrupted, $signalled, $killed, $requested);
     local $SIG{TERM} = sub { $interrupted //= time() };
     local $SIG{INT} = $SIG{TERM};
 
@@ -185,9 +189,16 @@ sub run_jobs {
     };
 
     while (@queue || %running) {
+        if (!$interrupted && $opts{stop} && defined(my $reason = $opts{stop}->())) {
+            $requested = $reason;
+            $interrupted = time();
+            kill('TERM', map { $_->{pid} } values %running);
+            $signalled = 1;
+        }
         if ($interrupted) {
             if (!$stopping) {
                 $stopping = 1;
+                $_->{stopped} = 1 for values %running;
                 $opts{skipped}->($_, 'stopped') for splice(@queue);
             }
             my @pids = map { $_->{pid} } values %running;
@@ -265,6 +276,7 @@ sub run_jobs {
             $finish->($job, $job->{status}, undef);
         }
     }
+    die "$requested\n" if defined($requested);
     die "interrupted by signal\n" if $interrupted;
     return;
 }

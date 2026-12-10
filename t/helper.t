@@ -86,12 +86,15 @@ case "$3" in
 esac
 EOF
 
+# Options for perl, such as where the package's modules and their stand-ins are.
+our @PERL_OPTIONS;
+
 # Runs the helper with input on standard input; returns its exit code, standard output and standard error.
 sub helper {
     my ($input, @arguments) = @_;
 
     my $error = gensym;
-    my $pid = open3(my $in, my $out, $error, '/usr/bin/perl', '-T', $HELPER, @arguments);
+    my $pid = open3(my $in, my $out, $error, '/usr/bin/perl', '-T', @PERL_OPTIONS, $HELPER, @arguments);
     binmode($in);
     print {$in} $input if defined($input);
     close($in);
@@ -145,9 +148,29 @@ subtest 'run and result files' => sub {
     is((helper(undef, 'get-result', 'backup-9002.json'))[0], 2, 'a run file is not a result file');
 
     write_text("$ROOT/run/abr/backup-9002.log", 'log');
+    write_text("$ROOT/run/abr/backup-9002.stop", "run-1\n");
     is_deeply(answer_of(undef, 'remove-run', 'backup-9002'),
-              { removed => ['backup-9002.json', 'backup-9002.result.json', 'backup-9002.log'] }, 'all three removed');
+              { removed => ['backup-9002.json', 'backup-9002.result.json', 'backup-9002.log', 'backup-9002.stop'] },
+              'all four removed');
     is((helper(undef, 'remove-run', 'backup-9002.json'))[0], 2, 'remove-run takes the name of the run');
+};
+
+subtest 'a stop of a backup run' => sub {
+    is_deeply(answer_of(undef, 'stop-run', 'backup-9002', 'run-1'),
+              { requested => JSON::PP::true, run_file => JSON::PP::false }, 'is asked for, also without a run file');
+    is(read_text("$ROOT/run/abr/backup-9002.stop"), "run-1\n", 'the stop file names the run');
+    is((stat("$ROOT/run/abr/backup-9002.stop"))[2] & 07777, 0600, 'readable by its owner only');
+
+    my $run = encode_json({ format => 'abr-pve-run', version => 1, kind => 'backup' });
+    answer_of($run, 'put-run', 'backup-9002.json');
+    ok(!-e "$ROOT/run/abr/backup-9002.stop", 'a new run file of the VM drops an earlier stop');
+    is(answer_of(undef, 'stop-run', 'backup-9002', 'run-2')->{run_file}, JSON::PP::true, 'which is there');
+    answer_of(undef, 'remove-run', 'backup-9002');
+
+    for my $request (['restore-9002-1795467995', 'run-1'], ['backup-9002', 'run 1'], ['backup-9002', '-run'],
+                     ['backup-9002'], ['backup-9002', 'run-1', 'more'], ['../backup-9002', 'run-1']) {
+        is((helper(undef, 'stop-run', @$request))[0], 2, "refused: stop-run @$request");
+    }
 };
 
 subtest 'the package' => sub {
@@ -346,6 +369,40 @@ EOF
     for my $name ('backup-9003', '../restore-9003-1795468000', 'restore-9003') {
         is((helper(undef, 'clean-restore', $name))[0], 2, "$name is refused");
     }
+};
+
+# ---- what a killed backup leaves ------------------------------------------------------------------------------------
+
+subtest 'what a killed backup leaves is repaired once no task works on the VM' => sub {
+    for my $request (['restore-9003-1795468000'], ['backup-9003', 'thaw'], ['backup-9003', 'freeze', 'x'],
+                     ['../backup-9003']) {
+        is((helper(undef, 'clean-backup', @$request))[0], 2, "refused: clean-backup @$request");
+    }
+    my ($code, undef, $stderr) = helper(undef, 'clean-backup', 'backup-9003');
+    is($code, 2, 'refused without a run or result file');
+    like($stderr, qr/no run or result file of backup-9003 that names its storage/, 'which names the storage');
+
+    write_text("$ROOT/run/abr/backup-9003.json", encode_json({ format => 'abr-pve-run', kind => 'backup',
+        storage => 'abr', vmid => 9003, options => { fleecing_storage => 'local-lvm' } }), 0600);
+    my $task = restore_upid(0x3FFFFFF4, 9003, 'vzdump');
+    fake_process(0x3FFFFFF4, "task $task");
+    is_deeply(answer_of(undef, 'clean-backup', 'backup-9003', 'freeze'),
+              { vmid => 9003, lock => undef, done => [], left => ["task $task still runs and may work on VM 9003"] },
+              'a VM a task works on is left alone');
+    unlink("$ROOT/proc/" . 0x3FFFFFF4 . "/cmdline");
+    my $all = sprintf('UPID:%s:%08X:04B3AF5C:6AFF3AAC:vzdump::root@pam:', $NODE, 0x3FFFFFF5);
+    fake_process(0x3FFFFFF5, "task $all");
+    is_deeply(answer_of(undef, 'clean-backup', 'backup-9003')->{left}, ["task $all still runs and may work on VM 9003"],
+              'and so is one while a vzdump task of several VMs runs, which may back it up');
+    unlink("$ROOT/proc/" . 0x3FFFFFF5 . "/cmdline");
+
+    # The repair is the package's: with its stand-ins, which know no VM, the helper runs it and reports its error.
+    local @PERL_OPTIONS = map { '-I' . ($FindBin::Bin =~ m/^(.*)$/)[0] . "/$_" } ('../src', 'lib');
+    ($code, undef, $stderr) = helper(undef, 'clean-backup', 'backup-9003', 'freeze');
+    is($code, 1, 'once no task works on the VM, the repair runs');
+    like($stderr, qr/repairing VM 9003 failed: configuration file '\/etc\/pve\/qemu-server\/9003.conf' does not exist/,
+         'and its error is the answer');
+    unlink("$ROOT/run/abr/backup-9003.json");
 };
 
 # ---- the secrets of a run -------------------------------------------------------------------------------------------

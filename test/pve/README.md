@@ -102,12 +102,14 @@ A test VM has a system disk from the image and a data disk of 1 GiB or more, bot
 | restore | `restore-passthrough` | A disk passed through by its path stays as it is in place, and becomes a volume, with a warning, in a new VM |
 | restore, throughput | `restore-throughput` | One disk from S3 and from SMB, timed, against `qemu-img` from a raw file |
 | control | `control-stop` | A backup stopped from the backup server leaves nothing; the next one is complete |
+| control | `control-stop-freeze` | A backup stopped while the guest agent runs a 30 s freeze hook: the provider ends it after the thaw, and no lock, fleecing image, frozen file system or block node in QEMU stays; the next backup completes and restores |
+| control | `control-stop-start` | A backup stopped as soon as its task started leaves nothing; the next one completes |
 | control | `control-server-restart` | The backup server restarted during a backup registers it when it is back |
 | control, restore | `control-server-restart-restore` | The backup server down while PVE completes a restore |
 | control | `control-lost-result` | A lost result file fails its session; the next backup is a full and complete |
 | control | `control-package-upgrade` | A node with an older package is upgraded before a backup, and PVE's storage commands give no warning about the plugin |
 | control, smb | `control-tool-killed` | abr-nbd-tool killed during an incremental to SMB leaves no mount; the next backup holds every change |
-| control | `control-provider-killed` | The vzdump task killed during an incremental leaves no device, process or mount; once an admin unlocks and restarts the VM, the next backup is a full that holds every change |
+| control | `control-provider-killed` | The vzdump task killed during an incremental leaves no device, process or mount, and the backup server repairs what it left on the VM: lock, snapshot access and fleecing images; the next backup, an incremental since the VM keeps its bitmaps, holds every change |
 | control | `control-fleecing-leftover` | Fleecing images that a vzdump killed before recording them left on the fleecing storage: the provider removes them before vzdump allocates its own, and the backup completes and restores |
 | control, restore | `control-restore-killed` | The restore task killed while PVE copies a disk leaves no device, socket, record or VM: the node helper releases the device and unlocks the VM, which the backup server removes; whatever is left the case removes itself as root, so the lab stays usable |
 | control | `control-revoked-token` | A removed API token fails runs clearly; a new setup repairs it |

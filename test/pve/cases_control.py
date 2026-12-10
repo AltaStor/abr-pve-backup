@@ -7,6 +7,7 @@
 
 import functools
 import glob
+import json
 import os
 import re
 import subprocess
@@ -69,6 +70,107 @@ def control_stop(lab):
         restore_new(lab, vm, again, vm.expected["1"], "backup after the stop", vm.node.name,
                     lab.storages["lvmthin"]["name"], network=False)
         return notes_of(stopped, again)
+
+
+def task_log_text(node, upid):
+    return "\n".join(str(line.get("t", "")) for line in
+                     node.pvesh("get", f"/nodes/{node.name}/tasks/{upid}/log", limit=5000) or [])
+
+
+def wait_task_text(node, upid, text, timeout=300):
+    """Waits until a task's log says something; fails when the task ends first."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if text in task_log_text(node, upid):
+            return
+        status = node.pvesh("get", f"/nodes/{node.name}/tasks/{upid}/status")
+        if status.get("status") != "running":
+            raise CheckFailed(f"task {upid} ended {status.get('exitstatus')} before its log said '{text}'")
+        time.sleep(0.5)
+    raise CheckFailed(f"task {upid} did not say '{text}' within {timeout} s")
+
+
+def slow_freeze(vm, seconds):
+    """A freeze hook in the guest that takes this long, as an application's pre-freeze script can."""
+    vm.guest(f"mkdir -p /etc/qemu; printf '#!/bin/sh\\n[ \"$1\" = freeze ] && sleep {seconds}\\nexit 0\\n' > "
+             "/etc/qemu/m5-hook; chmod 755 /etc/qemu/m5-hook; printf '[general]\\nfsfreeze-hook=/etc/qemu/m5-hook\\n' "
+             "> /etc/qemu/qemu-ga.conf; nohup sh -c 'sleep 2; systemctl restart qemu-guest-agent' >/dev/null 2>&1 &")
+    time.sleep(8)
+    vm.wait_agent()
+
+
+QEMU_STATE = ("perl -MJSON -MPVE::QemuServer::Monitor=mon_cmd -e '$v = shift; print to_json({ "
+              "nodes => [sort map { $_->{\"node-name\"} } @{ mon_cmd($v, \"query-named-block-nodes\") }], "
+              "exports => [sort map { $_->{id} } @{ mon_cmd($v, \"query-block-exports\") }] })' ")
+
+
+def qemu_state(vm):
+    """The block nodes and exports of the VM's QEMU."""
+    return json.loads(vm.node.sh(QEMU_STATE + str(vm.vmid), quiet=True))
+
+
+def backup_leftovers(vm, before, storage):
+    """What a backup must not leave on its VM: a lock, fleecing images on the storage, frozen file systems, and block
+    nodes or exports in QEMU that it did not have before the backup."""
+    left = []
+    if vm.config().get("lock"):
+        left.append(f"lock {vm.config().get('lock')}")
+    left += [f"fleecing image {volid}" for volid in fleecing_images(vm.node, storage, vm.vmid)]
+    code, out, err = vm.node.run(f"qm guest cmd {vm.vmid} fsfreeze-status", check=False, quiet=True, timeout=120)
+    if code != 0 or "thawed" not in out:
+        left.append(f"guest file systems {(out or err).strip()[:120]}")
+    now = qemu_state(vm)
+    left += [f"QEMU block node {name}" for name in sorted(set(now["nodes"]) - set(before["nodes"]))]
+    left += [f"QEMU block export {name}" for name in sorted(set(now["exports"]) - set(before["exports"]))]
+    return left
+
+
+def stop_backup(lab, vm, label, when):
+    """Starts the VM's job, stops the session once when(node, upid) returns, and checks that the backup left nothing;
+    returns the stopped session and how long the stop took."""
+    before = qemu_state(vm)
+    session_id = lab.abr.start_job(vm.job)
+    upid = running_upid(lab, session_id)
+    when(vm.node, upid)
+    lab.abr.run("session", "stop", "--id", session_id)
+    asked = time.monotonic()
+    stopped = lab.abr.wait(session_id)
+    took = time.monotonic() - asked
+    status = wait_task_end(vm.node, upid, timeout=600)
+    lab.log(f"  {label}: session {stopped.get('state')} after {took:.0f} s, task {status.get('exitstatus')}")
+    if stopped.get("state") != "stopped":
+        raise CheckFailed(f"{label}: the session ended {stopped.get('state')}: {session_failure(stopped)[:300]}")
+    left = backup_leftovers(vm, before, lab.storages["lvmthin"]["name"])
+    if left:
+        raise CheckFailed(f"{label}: the stopped backup left {', '.join(left)}; the task log says: "
+                          + " | ".join(task_log_text(vm.node, upid).splitlines()[-12:]))
+    expect_clean(lab, vm.node, label)
+    return stopped, took
+
+
+@case("control-stop-freeze", "a backup stopped while the guest agent freezes the guest: the guest is thawed, and no "
+      "lock, fleecing image or snapshot access stays; the next backup completes", "control")
+def control_stop_freeze(lab):
+    with vm_with_job(lab, "csfreeze", "lvmthin") as vm:
+        vm.write("a", data_mib=64)
+        vm.remember("1")
+        slow_freeze(vm, 30)
+        stopped, took = stop_backup(lab, vm, "stop during the freeze",
+                                    lambda node, upid: wait_task_text(node, upid, "issuing guest-agent 'fs-freeze'"))
+        again = backup(lab, vm, "backup after the stop", "Full")
+        restore_new(lab, vm, again, vm.expected["1"], "backup after the stop", vm.node.name,
+                    lab.storages["lvmthin"]["name"], network=False)
+        return notes_of(stopped, again) + [{"stop_seconds": round(took)}]
+
+
+@case("control-stop-start", "a backup stopped in the first seconds of its task leaves nothing; the next backup "
+      "completes", "control")
+def control_stop_start(lab):
+    with vm_with_job(lab, "csstart", "lvmthin") as vm:
+        vm.write("a", data_mib=64)
+        stopped, took = stop_backup(lab, vm, "stop at the start", lambda node, upid: None)
+        again = backup(lab, vm, "backup after the stop", "Full")
+        return notes_of(stopped, again) + [{"stop_seconds": round(took)}]
 
 
 @case("control-server-restart", "the backup server restarted during a backup, which it then registers", "control")
@@ -220,7 +322,7 @@ def control_tool_killed(lab):
 
 
 @case("control-provider-killed", "the vzdump task killed during an incremental: no device, process or mount stays, "
-      "and after an admin's restart of the VM the next backup holds every change", "control")
+      "the backup server repairs what it left on the VM, and the next backup holds every change", "control")
 def control_provider_killed(lab):
     with big_vm(lab, "cprov", repository="smb") as vm:
         node = vm.node
@@ -228,22 +330,22 @@ def control_provider_killed(lab):
         first = backup(lab, vm, "full", "Full")
         vm.write("b", data_mib=768, seek_mib=512)
         vm.remember("2")
+        before = qemu_state(vm)
         session_id = lab.abr.start_job(vm.job)
         upid = running_upid(lab, session_id)
         wait_for_text(lab, session_id, "drive-scsi1: incremental backup")
         time.sleep(8)
         node.sh(f"kill -9 {task_pid(upid)}")
         failed = lab.abr.wait(session_id)
-        lab.log(f"  incremental with the killed task: {failed.get('state')}: {session_failure(failed)[:200]}")
+        lab.log(f"  incremental with the killed task: {failed.get('state')}: {session_failure(failed)[:300]}")
         time.sleep(10)
         expect_clean(lab, node, "killed vzdump task")
-        # PVE's clean-up of a killed vzdump cancels a QEMU backup job but does not tear down the snapshot access of a
-        # backup provider, so the fleecing images stay attached and every later backup fails until the VM restarts.
-        # This is what an admin does: unlock the VM, and stop and start it.
-        lab.log(f"  the killed vzdump left the VM locked ({vm.config().get('lock')}) and its fleecing images "
-                "attached; unlocking and restarting it as an admin would")
-        node.sh(f"qm unlock {vm.vmid} && qm stop {vm.vmid} && qm start {vm.vmid}", timeout=300)
-        vm.wait_agent()
+        # A killed vzdump runs none of its clean-up: the VM keeps the lock backup, and QEMU keeps the snapshot access
+        # and the fleecing images. The backup server has the node helper repair that once the task has ended.
+        left = backup_leftovers(vm, before, lab.storages["lvmthin"]["name"])
+        if left:
+            raise CheckFailed(f"the killed vzdump task left {', '.join(left)}")
+        lab.log("  the backup server repaired what the killed task left on the VM")
         lab.abr.run("job", "edit", "--name", vm.job, "--bandwidth-limit", 0)
         again = lab.abr.run_job(vm.job)
         lab.log(f"  next backup: {again.get('resolved_backup_type')} ({again.get('resolved_backup_reason')})")

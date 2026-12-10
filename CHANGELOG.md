@@ -52,6 +52,24 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- A backup stopped from abr-core no longer leaves its VM locked `backup` with
+  its fleecing images, and the guest frozen when the stop came during the guest
+  agent's freeze, so that every later backup failed with "VM is locked
+  (backup)". PVE stops a task with SIGTERM and SIGKILL 5 s later, and vzdump
+  takes the SIGTERM during the freeze for a failed freeze and goes on until the
+  SIGKILL ends it before its clean-up. abr-node-helper's new `stop-run` command
+  leaves a stop file that names the run, and the provider fails the backup at
+  its next step: `backup_init`, the bitmap query, or `backup_vm`, where it stops
+  the running tools; vzdump's own error path then thaws the guest, removes the
+  snapshot access and the fleecing images, and unlocks the VM. The new
+  `clean-backup` command repairs what a killed task leaves on its VM, in the
+  order of vzdump's error path: it stops the NBD server and tears down the
+  snapshot access in QEMU, detaches and frees the fleecing images, thaws the
+  guest once its agent answers, stops a VM vzdump started for the backup, and
+  removes the lock last. It acts only on a VM that still has the lock `backup`
+  and on which no task works, and keeps the lock while QEMU holds the snapshot
+  access or an image; what stays is reported with the command that clears it.
+  Before, the VM had to be unlocked and restarted by hand.
 - A restore whose task is killed outright no longer leaves its kernel NBD
   device attached and its VM locked `create` for good. The provider records
   each device it attaches in `/run/abr/nbd`, and abr-node-helper's new

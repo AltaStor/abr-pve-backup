@@ -108,7 +108,9 @@ later, so the key can install the package there. The package carries the copy ab
 | `install-package` | Installs the package on standard input with `apt-get`, only `abr-pve-backup` for the node's architecture |
 | `put-run NAME` | Writes the run file on standard input to `/run/abr/NAME`, mode 0600, by a rename |
 | `get-result NAME` | Prints `/run/abr/NAME`, a result file; exit code 3 when there is none |
-| `remove-run BASE` | Removes `BASE.json`, `BASE.result.json` and `BASE.log` |
+| `remove-run BASE` | Removes `BASE.json`, `BASE.result.json`, `BASE.log` and `BASE.stop` |
+| `stop-run BASE RUN` | Asks the provider to stop the backup run `RUN`, see below |
+| `clean-backup BASE [freeze]` | Repairs what the backup's task left on its VM when it was killed, see below |
 | `clean-restore BASE` | Releases what the restore's task left behind when it was killed, see below |
 | `hand-secrets BASE` | Keeps the run's secrets and hands them once to its task, see below |
 | `nbd-devices` | `nbds_max` of the `nbd` module and how many devices are in use |
@@ -154,6 +156,31 @@ volumes before the SIGKILL. An attach that the stop interrupts after `nbd-client
 the device's record names the `nbd-client` process before the stop can come, so a device that does not detach is still
 released by `clean-restore`. A cleanup that takes longer than 5 s ends as a killed task does, and `clean-restore`
 releases what it leaves.
+
+**What a stopped backup leaves.** PVE stops a task with SIGTERM to its process group and SIGKILL 5 s later. vzdump
+dies on the SIGTERM in most places and cleans up, but it takes the SIGTERM for a failed step in others, the guest
+agent's freeze among them, and goes on until the SIGKILL ends it before its clean-up: the VM keeps the lock `backup`,
+QEMU keeps the snapshot access with the fleecing images, and a guest whose freeze was under way stays frozen once its
+agent has done the freeze. Every later backup of the VM then fails with "VM is locked (backup)". abr-core therefore
+stops a backup through the provider: `stop-run BASE RUN` writes `/run/abr/BASE.stop` with the run's ID, and the
+provider fails the backup at its next step, in `backup_init`, the bitmap query or `backup_vm`, which stops the running
+tools at once. A stop during the freeze takes effect when vzdump calls `backup_vm`, right after the thaw. vzdump's own
+error path then thaws the guest, tears down the snapshot access, frees the fleecing images and unlocks the VM. A stop
+file of another run, which an earlier session left, stops nothing, and `put-run` removes it. abr-core stops the task
+through PVE only when vzdump still waits for its global lock, when the helper cannot write the stop file, or when the
+provider has not ended the task 5 minutes after the stop, and never while the guest freezes.
+
+**What a killed backup leaves.** After a backup task that ended killed, by that last resort or by anyone else, abr-core
+runs `clean-backup BASE`, with `freeze` when the task asked the guest agent for a freeze. The helper reads the abr and
+fleecing storages from the run file and refuses to act while a task works on the VM, or a vzdump task of several VMs,
+which may back it up, runs on the node; abr-core asks only after a task that had started on the VM. The repair is the
+package's `Leftovers.pm`, with qemu-server's own functions, in the order of vzdump's error path: it stops the NBD server
+and tears down the snapshot access in QEMU, detaches and frees the recorded fleecing images and frees unrecorded ones by
+name, thaws the guest once its agent answers, for up to 5 minutes while the agent still runs a freeze hook, stops a VM
+that vzdump started for the backup and that never ran, and removes the lock last. It acts only on a VM that still has
+the lock `backup`, which no other task can take while it stays, and keeps that lock while QEMU holds the snapshot access
+or a fleecing image. The answer lists what was done and what stays, each with the command that clears it, and abr-core
+puts what stays into the session's message.
 
 **What an interrupted backup leaves.** qemu-server allocates a backup's fleecing images `vm-<vmid>-fleece-<n>` one
 after another and records them in the VM's config only when all of them exist, and the next backup frees only the

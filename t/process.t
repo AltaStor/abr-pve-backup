@@ -158,6 +158,26 @@ subtest 'a job that ignores the stop' => sub {
     ok($seen->{took} < 10, sprintf('after the kill time (%.1f s)', $seen->{took}));
 };
 
+subtest 'a stop the caller asks for' => sub {
+    my ($asked, %seen);
+    my $start = time();
+    eval {
+        run_jobs([shell('tool', 'trap "echo cleaning up; exit 1" TERM; echo ready; while :; do sleep 0.1; done'),
+                  shell('queued', 'echo never')],
+            limit => 1,
+            line => sub { push @{ $seen{lines} }, $_[2]; $asked = 1 if $_[2] eq 'ready' },
+            done => sub { $seen{stopped} = $_[0]->{stopped}; return 0 },
+            skipped => sub { $seen{skipped} = "$_[0]->{label} ($_[1])" },
+            stop => sub { return $asked ? 'the backup was stopped' : undef },
+        );
+    };
+    is($@, "the backup was stopped\n", 'ends with the reason the caller gave');
+    is_deeply($seen{lines}, ['ready', 'cleaning up'], 'the job got SIGTERM, which nothing else sent, and cleaned up');
+    ok($seen{stopped}, 'it is marked as stopped');
+    is($seen{skipped}, 'queued (stopped)', 'the next job never started');
+    ok(time() - $start < $PVE::BackupProvider::Plugin::Abr::Process::STOP_GRACE, 'with no wait for a grace time');
+};
+
 subtest 'a child ends when the task is killed alone' => sub {
     # A stand-in for the task's process starts a job that would run for a minute, tells its PID, and is killed with
     # SIGKILL, which reaches neither the job nor its process group.
