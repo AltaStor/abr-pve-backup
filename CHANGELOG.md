@@ -52,6 +52,13 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- Removing the package from a node no longer leaves the "abr" storage in
+  `/etc/pve/storage.cfg` for good, with PVE warning "unsupported type 'abr'"
+  on every `pvesm` and `pvesh` command of the node. The new prerm removes the
+  storage when no other node of the cluster has the package, as PVE on each
+  node lists no storage of type "abr" there; otherwise it names the nodes that
+  keep it, and those that did not answer. An upgrade leaves the storage alone,
+  and a failure never stops the removal.
 - A backup or restore into a repository the node cannot reach no longer starts
   its task and fails only once vzdump has frozen the guest and made its
   fleecing images, or once the restore has stopped the VM it replaces or

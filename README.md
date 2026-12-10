@@ -82,6 +82,16 @@ plugin when pve-manager's trigger on `/usr/share/perl5/PVE` reloads them once dp
 puts files there; running tasks go on. Every node of a cluster needs the package before an "abr" storage is added, and
 the storage has to go before the package does, or PVE warns about the unknown storage type on every command.
 
+**Removing it.** `apt-get remove abr-pve-backup` on a node runs the package's prerm, which takes the "abr" storage out
+of `/etc/pve/storage.cfg` when no other node of the cluster has the package: PVE there lists no storage of type "abr",
+which only a node with the plugin can. A node that still has the package keeps the storage for the cluster, as does a
+node that does not answer, and the prerm names them. Until the storage goes with the last of them, PVE on the nodes
+without the package warns "unsupported type 'abr'" on every command: the warning comes when PVE reads the file, so
+limiting the storage to some nodes would not silence it. An upgrade leaves the storage alone, and a failure never stops
+the removal; the prerm then gives `pvesm remove abr`, which removes the storage by hand. A purge also removes the logs
+in `/var/log/abr`. To remove AltaStor from a cluster, remove the package from every node; what else stays on the
+cluster, and how to remove it, is in abr-core's `doc/ProxmoxBackup.md`.
+
 The binaries load OpenSSL, curl and zlib from Debian, so their security fixes reach the nodes with Debian's updates;
 the package depends on those libraries as `dpkg-shlibdeps` finds them. The AWS SDK, s2n-tls and CRC32C are linked in
 statically, as vcpkg and abr-backup-lib build them, so a fix in one of those needs a new build of the package.

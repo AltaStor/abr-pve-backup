@@ -297,12 +297,22 @@ def control_package_upgrade(lab):
         return notes_of(first)
 
 
-def remove_package(lab, node):
+def remove_package(lab, node, prerm=False):
     """Removes abr-pve-backup from a node, as on one that joined the cluster later, and lets the reload that pve-manager's
-    trigger starts end, so that PVE's daemons run without the "abr" storage."""
-    node.sh("DEBIAN_FRONTEND=noninteractive apt-get remove -y -q abr-pve-backup >/dev/null", timeout=600)
+    trigger starts end, so that PVE's daemons run without the "abr" storage. With prerm, the package removed has a
+    prerm, which keeps the storage for the other nodes, since they have the package, and names them."""
+    out = node.sh("DEBIAN_FRONTEND=noninteractive apt-get remove -y -q abr-pve-backup 2>&1", timeout=600)
     time.sleep(10)
     lab.log(f"  {node.name} has no abr-pve-backup now")
+    if not prerm:
+        return
+    note = re.search(r"abr-pve-backup: the abr storage stays in PVE's configuration, since nodes? (.*) still ha", out)
+    others = [name for name in lab.nodes if name != node.name]
+    if not note or sorted(note.group(1).split(", ")) != sorted(others):
+        raise CheckFailed(f"the prerm on {node.name} did not keep the abr storage for {', '.join(others)}: {out[-600:]}")
+    if not re.search(r"^abr: abr$", node.sh("cat /etc/pve/storage.cfg", quiet=True), re.MULTILINE):
+        raise CheckFailed(f"the abr storage left the cluster's configuration when {node.name} lost the package")
+    lab.log(f"  the prerm kept the abr storage for the nodes with the package: {', '.join(others)}")
 
 
 def expect_installed(lab, session, node, label):
@@ -313,7 +323,8 @@ def expect_installed(lab, session, node, label):
 
 
 @case("control-package-install", "backups and a restore that install the package on a node start their PVE task only "
-      "once PVE's daemons have the abr storage", "control", "restore")
+      "once PVE's daemons have the abr storage; removing it keeps the storage for the other nodes", "control",
+      "restore")
 def control_package_install(lab):
     # pvedaemon and pveproxy stop their old workers 5 s after a reload, and a task started through an old worker fails
     # with "storage 'abr' does not exist". The node helper answers the install once no such worker is left.
@@ -323,11 +334,12 @@ def control_package_install(lab):
         vm.remember("1")
         sessions = []
         for attempt in (1, 2):
-            remove_package(lab, node)
+            # The package the backup server installed has the prerm; the one the node had may be older.
+            remove_package(lab, node, prerm=attempt > 1)
             session = backup(lab, vm, f"full {attempt} on a node without the package", "Full", full=True)
             expect_installed(lab, session, node, f"full {attempt}")
             sessions.append(session)
-        remove_package(lab, node)
+        remove_package(lab, node, prerm=True)
         restored, _ = restore_new(lab, vm, sessions[-1], vm.expected["1"], "restore on a node without the package",
                                   node.name, lab.storages["lvmthin"]["name"], network=False)
         expect_installed(lab, restored, node, "restore")

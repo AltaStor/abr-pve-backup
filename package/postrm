@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
-# A purge removes the logs of nbdkit. PVE's daemons drop the "abr" storage when pve-manager's trigger on
-# /usr/share/perl5/PVE reloads them after a removal.
+# A purge removes the logs of nbdkit. The "abr" storage is the prerm's: it leaves PVE's configuration with the last node
+# of the cluster that has the package.
 set -e
 
 if [ "$1" = purge ]; then

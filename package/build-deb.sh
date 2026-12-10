@@ -56,7 +56,7 @@ mkdir -p "$root/DEBIAN"
 size=$(du -sk "$root" | cut -f1)
 sed -e "s/@VERSION@/$version/" -e "s/@ARCH@/$arch/" -e "s/@SIZE@/$size/" -e "s/@SHLIBS@/$shlibs/" \
     package/control.in > "$root/DEBIAN/control"
-install -m 0755 package/postinst package/postrm "$root/DEBIAN/"
+install -m 0755 package/postinst package/prerm package/postrm "$root/DEBIAN/"
 (cd "$root" && find usr -type f -print0 | sort -z | xargs -0 md5sum) > "$root/DEBIAN/md5sums"
 
 dpkg-deb --root-owner-group -Zxz --build "$root" "$deb"
