@@ -16,8 +16,9 @@
 # It does only what abr-core needs once a cluster is set up, each request checked by name, path, size and format:
 #
 #   version                  the helper's version, the installed package's and the node's Debian architecture
-#   package-status VERSION   whether the installed package is VERSION or newer
-#   install-package          installs the abr-pve-backup package that comes on standard input
+#   package-status VERSION   whether the installed package is VERSION or newer, once PVE's daemons have loaded it
+#   install-package          installs the abr-pve-backup package that comes on standard input, and answers once
+#                            PVE's daemons have loaded it
 #   put-run NAME             writes a run file from standard input to /run/abr
 #   get-result NAME          prints a result file of /run/abr
 #   remove-run BASE          removes the run, result, log and stop files of one run
@@ -48,6 +49,7 @@ use JSON::PP;
 use POSIX ();
 use Socket qw(SOCK_STREAM SOL_SOCKET SO_PEERCRED);
 use Sys::Syslog qw(openlog syslog closelog);
+use Time::HiRes ();
 use Time::Local qw(timegm);
 
 # The package's version, written here from VERSION when the package is built; 0.0.0 in the source tree.
@@ -628,6 +630,60 @@ sub hand_secrets {
 
 # ---- the package ----------------------------------------------------------------------------------------------------
 
+# PVE's API daemons load the "abr" storage when they start, and pve-manager's trigger reloads them once dpkg is done.
+# The reload is graceful: pvedaemon and pveproxy start new workers and send TERM to the old ones 5 s later, and until
+# then an old worker still takes new connections. A stopping worker of pvedaemon still answers the requests that come
+# on the connections it holds. A vzdump or a restore that such a worker starts runs without the storage and fails with
+# "storage 'abr' does not exist", or runs the earlier version's modules after an upgrade.
+my $STORAGE_PLUGIN = "$ROOT/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm";
+# How long after the plugin was put in place the reload may take. Tests under a scratch root wait less.
+my $RELOAD_WAIT = $ROOT ? 2 : 60;
+
+# The workers of PVE's API daemons that may serve a request without the storage plugin as it is now: those of pvedaemon
+# and pveproxy that started before the plugin was put in place, and every stopping worker of pvedaemon. A stopping
+# worker of pveproxy is left out: it takes no new connections and passes protected requests, vzdump and restores among
+# them, to pvedaemon, while it may serve a console for hours.
+sub old_api_workers {
+    my ($since) = @_;
+
+    my ($uptime) = (read_file("$PROC/uptime") // '') =~ m/^([0-9]+(?:\.[0-9]+)?)\s/ or return ();
+    my $boot = Time::HiRes::time() - $uptime;
+    my $ticks = POSIX::sysconf(POSIX::_SC_CLK_TCK()) || 100;
+    my @old;
+    for my $file (glob("$PROC/[0-9]*/cmdline")) {
+        my ($pid) = $file =~ m{/([0-9]+)/cmdline$} or next;
+        my $name = read_file($file) // next;
+        $name =~ s/\0+$//;
+        next if $name !~ m/^(?:pvedaemon|pveproxy) worker(?: \(shutdown\))?$/;
+        if ($name ne 'pvedaemon worker (shutdown)') {
+            next if $name eq 'pveproxy worker (shutdown)';
+            # The start in clock ticks since boot is the 22nd field, the 20th after the name, which may hold spaces.
+            my ($fields) = (read_file("$PROC/$pid/stat") // '') =~ m/^.*\) (.*)$/s or next;
+            my $start = (split(/ /, $fields))[19] // next;
+            next if $start !~ m/^[0-9]+$/ || $boot + $start / $ticks >= $since;
+        }
+        push @old, "$name $pid";
+    }
+    return @old;
+}
+
+# Waits until PVE's API daemons have loaded the storage plugin as it is installed now, for as long as their reload may
+# take after it was put in place. Returns the workers still left from before; none when the package is not installed.
+sub wait_for_api_daemons {
+    my $since = (Time::HiRes::stat($STORAGE_PLUGIN))[10] // return ();
+    while (1) {
+        my @old = old_api_workers($since);
+        return () if !@old;
+        if (Time::HiRes::time() > $since + $RELOAD_WAIT) {
+            note('warning', "PVE's API daemons still run workers from before $PACKAGE was installed: @old");
+            return @old;
+        }
+        select(undef, undef, undef, 0.25);
+    }
+}
+
+# Whether the installed package is the version or newer. A current one is reported once PVE's API daemons have loaded
+# it, which takes some seconds after another request has installed it.
 sub package_status {
     my ($wanted) = @_;
 
@@ -635,7 +691,8 @@ sub package_status {
     my $installed = installed_version();
     my $current = $installed
         && run_quietly('dpkg', '--compare-versions', $installed, 'ge', $version) == 0 ? JSON::PP::true : JSON::PP::false;
-    answer({ installed => $installed, current => $current });
+    my @old = $current ? wait_for_api_daemons() : ();
+    answer({ installed => $installed, current => $current, @old ? (old_workers => \@old) : () });
 }
 
 # Installs the package on standard input with apt, which takes its dependencies from the node's Debian repositories.
@@ -666,7 +723,9 @@ sub install_package {
     my $installed = installed_version() // '';
     fail("the node has $PACKAGE " . ($installed || 'not installed') . " after installing $version")
         if $installed ne $version;
-    answer({ installed => $installed });
+    # The package is in place, but a backup or restore started now may still reach a worker from before it.
+    my @old = wait_for_api_daemons();
+    answer({ installed => $installed, @old ? (old_workers => \@old) : () });
 }
 
 # ---- the node and the cluster ---------------------------------------------------------------------------------------

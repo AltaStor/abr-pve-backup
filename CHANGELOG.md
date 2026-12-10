@@ -52,6 +52,17 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- A backup or restore that installs or upgrades the package on a node no longer
+  fails with "storage 'abr' does not exist" when it starts within seconds of the
+  install. pve-manager's trigger reloads PVE's daemons once dpkg is done, and
+  pvedaemon and pveproxy stop their old workers only 5 s after the new ones
+  start, so a vzdump or restore could reach an old worker without the storage.
+  abr-node-helper's `install-package` now answers once no worker of pvedaemon
+  or pveproxy is older than the installed storage plugin and no stopping worker
+  of pvedaemon remains, for up to 60 s after the plugin was put in place.
+  `package-status` waits the same way when another request has just installed
+  the package. Workers that are still there when the time is over are named in
+  the answer as `old_workers` and in the syslog.
 - A backup stopped from abr-core no longer leaves its VM locked `backup` with
   its fleecing images, and the guest frozen when the stop came during the guest
   agent's freeze, so that every later backup failed with "VM is locked

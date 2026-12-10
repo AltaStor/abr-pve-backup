@@ -104,8 +104,8 @@ later, so the key can install the package there. The package carries the copy ab
 | Command | What it does |
 | --- | --- |
 | `version` | The helper's version, the installed package's, and whether sshd runs it as the forced command |
-| `package-status VERSION` | Whether the installed package is `VERSION` or newer, compared as dpkg does |
-| `install-package` | Installs the package on standard input with `apt-get`, only `abr-pve-backup` for the node's architecture |
+| `package-status VERSION` | Whether the installed package is `VERSION` or newer, compared as dpkg does, see below |
+| `install-package` | Installs the package on standard input with `apt-get`, only `abr-pve-backup` for the node's architecture, and answers once PVE's daemons have loaded it |
 | `put-run NAME` | Writes the run file on standard input to `/run/abr/NAME`, mode 0600, by a rename |
 | `get-result NAME` | Prints `/run/abr/NAME`, a result file; exit code 3 when there is none |
 | `remove-run BASE` | Removes `BASE.json`, `BASE.result.json`, `BASE.log` and `BASE.stop` |
@@ -122,6 +122,19 @@ later, so the key can install the package there. The package carries the copy ab
 Names are run names (`backup-<vmid>`, `restore-<vmid>-<ctime>`) and inventory IDs, checked by pattern; input on
 standard input has a size limit; anything else is refused with exit code 2. The helper runs in taint mode with a fixed
 `PATH`, and logs every request it grants or refuses to syslog as `abr-node-helper` (`journalctl -t abr-node-helper`).
+
+**PVE's daemons after an install.** pve-manager's trigger reloads PVE's daemons once dpkg is done, and the reload is
+graceful: pvedaemon and pveproxy start new workers, which load the "abr" storage, and send TERM to the old ones 5 s
+later. Until then an old worker still takes new connections, and a stopping worker of pvedaemon still answers the
+requests that come on the connections it holds. A vzdump or a restore that reaches such a worker runs without the
+storage and fails with "storage 'abr' does not exist", or runs the earlier version's modules after an upgrade.
+`install-package` therefore answers only once no worker of pvedaemon or pveproxy started before the storage plugin
+was put in place and no stopping worker of pvedaemon remains, as `/proc` shows them. A stopping worker of pveproxy is
+not waited for: it takes no new connections, passes the protected requests to pvedaemon, and may serve a console for
+hours. `package-status` waits the same way for a current package, as when a backup of another VM has just installed
+it on the node. The wait ends at the latest 60 s after the plugin was put in place, and workers that are still there
+then are named in the answer as `old_workers` and in the syslog. A request to PVE's API, such as the storage's
+status, could not tell whether the next one reaches a new worker.
 
 **The secrets of a run.** abr-core leaves the secrets out of the run file. It runs `hand-secrets BASE` and writes them
 on its standard input as one JSON line, `{"key": ..., "secret_key": ..., "smb_password": ...}`, keeping the SSH

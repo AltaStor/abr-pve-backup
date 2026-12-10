@@ -19,6 +19,7 @@ use POSIX ();
 use Socket qw(SOCK_STREAM);
 use Symbol qw(gensym);
 use Test::More;
+use Time::HiRes ();
 
 $ENV{PATH} = '/usr/bin:/bin';
 delete @ENV{qw(IFS CDPATH ENV BASH_ENV SSH_CONNECTION SSH_ORIGINAL_COMMAND)};
@@ -75,6 +76,9 @@ for file; do :; done
 echo "apt-get $*" >> "$root/apt.log"
 grep -q FAIL "$file" && { echo "E: broken package"; exit 100; }
 sed -n 's/^Version: //p' "$file" > "$root/installed"
+mkdir -p "$root/usr/share/perl5/PVE/Storage/Custom"
+rm -f "$root/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm"
+echo "package PVE::Storage::Custom::AbrPlugin;" > "$root/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm"
 echo "Setting up abr-pve-backup"
 EOF
 write_text("$ROOT/bin/pveum", <<'EOF', 0755);
@@ -194,6 +198,92 @@ subtest 'the package' => sub {
     is(read_text("$ROOT/installed"), "0.1.5\n", 'and the installed version stays');
     my @left = glob("$ROOT/var/tmp/*");
     is_deeply(\@left, [], 'no package file left behind');
+};
+
+# A worker of PVE's API daemons under the scratch root, started some seconds after boot. The node has been up for 1000 s
+# whenever the helper looks, so a worker started at 1030 s is always newer than the package it has just installed.
+sub api_worker {
+    my ($pid, $name, $seconds) = @_;
+
+    my $ticks = POSIX::sysconf(POSIX::_SC_CLK_TCK()) || 100;
+    my $start = int($seconds * $ticks);
+    write_text("$ROOT/proc/$pid/stat",
+               "$pid (" . substr($name, 0, 15) . ") S 1 $pid $pid 0 -1 4194624 0 0 0 0 0 0 0 0 20 0 1 0 $start 0 0\n");
+    write_text("$ROOT/proc/$pid/cmdline", "$name\0");
+}
+
+# Runs code in a child process after a delay, as PVE's daemons go on while the helper waits.
+sub later {
+    my ($delay, $code) = @_;
+
+    my $pid = fork() // die "fork: $!";
+    return $pid if $pid;
+    select(undef, undef, undef, $delay);
+    $code->();
+    POSIX::_exit(0);
+}
+
+sub since {
+    my ($started) = @_;
+    return Time::HiRes::time() - $started;
+}
+
+subtest 'the answer about the package waits until PVE\'s daemons have loaded it' => sub {
+    write_text("$ROOT/proc/uptime", "1000.00 3000.00\n");
+    my $plugin = "$ROOT/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm";
+
+    # Workers from before the install that no reload replaces, a daemon's master, and a stopping worker of pveproxy,
+    # which serves a console and passes protected requests to pvedaemon.
+    api_worker(4101, 'pvedaemon worker', 500);
+    api_worker(4102, 'pveproxy worker', 500);
+    api_worker(4103, 'pvedaemon', 20);
+    api_worker(4104, 'pveproxy worker (shutdown)', 500);
+    my $started = Time::HiRes::time();
+    is_deeply(answer_of("Package: abr-pve-backup\nArchitecture: amd64\nVersion: 0.1.6\n", 'install-package'),
+              { installed => '0.1.6', old_workers => ['pvedaemon worker 4101', 'pveproxy worker 4102'] },
+              'workers from before the install are named when no reload has replaced them');
+    cmp_ok(since($started), '>=', 1.5, 'once the reload\'s time is over');
+
+    # The reload: the master starts new workers, the old worker of pveproxy stops, and the old worker of pvedaemon hands
+    # the connection it holds to a stopping one, which ends half a second later.
+    $started = Time::HiRes::time();
+    my $reload = later(0.5, sub {
+        api_worker(4111, 'pvedaemon worker', 1030);
+        api_worker(4112, 'pveproxy worker', 1030);
+        api_worker(4102, 'pveproxy worker (shutdown)', 500);
+        api_worker(4113, 'pvedaemon worker (shutdown)', 1030);
+        unlink("$ROOT/proc/4101/cmdline");
+        select(undef, undef, undef, 0.5);
+        unlink("$ROOT/proc/4113/cmdline");
+    });
+    is_deeply(answer_of("Package: abr-pve-backup\nArchitecture: amd64\nVersion: 0.1.7\n", 'install-package'),
+              { installed => '0.1.7' }, 'an install is answered once the reload has replaced every worker');
+    cmp_ok(since($started), '>=', 1, 'not before the stopping worker of pvedaemon is gone');
+    waitpid($reload, 0);
+
+    # Another request has just installed the package, and the reload it causes is under way.
+    api_worker(4121, 'pvedaemon worker', 500);
+    utime(undef, undef, $plugin);
+    $started = Time::HiRes::time();
+    $reload = later(0.5, sub { unlink("$ROOT/proc/4121/cmdline") });
+    is_deeply(answer_of(undef, 'package-status', '0.1.7'), { installed => '0.1.7', current => JSON::PP::true },
+              'a current package is reported once the reload is done');
+    cmp_ok(since($started), '>=', 0.5, 'not before');
+    waitpid($reload, 0);
+
+    api_worker(4122, 'pvedaemon worker', 500);
+    utime(undef, undef, $plugin);
+    $started = Time::HiRes::time();
+    is_deeply(answer_of(undef, 'package-status', '0.1.10'), { installed => '0.1.7', current => JSON::PP::false },
+              'an older one is reported at once');
+    cmp_ok(since($started), '<', 1, 'as it is installed anew');
+
+    unlink($plugin);
+    is_deeply(answer_of(undef, 'package-status', '0.1.7'), { installed => '0.1.7', current => JSON::PP::true },
+              'without the storage plugin nothing is waited for');
+
+    File::Path::remove_tree(map { "$ROOT/proc/$_" } qw(4101 4102 4103 4104 4111 4112 4113 4121 4122));
+    unlink("$ROOT/proc/uptime");
 };
 
 subtest 'the node and the cluster' => sub {

@@ -296,6 +296,43 @@ def control_package_upgrade(lab):
         return notes_of(first)
 
 
+def remove_package(lab, node):
+    """Removes abr-pve-backup from a node, as on one that joined the cluster later, and lets the reload that pve-manager's
+    trigger starts end, so that PVE's daemons run without the "abr" storage."""
+    node.sh("DEBIAN_FRONTEND=noninteractive apt-get remove -y -q abr-pve-backup >/dev/null", timeout=600)
+    time.sleep(10)
+    lab.log(f"  {node.name} has no abr-pve-backup now")
+
+
+def expect_installed(lab, session, node, label):
+    if "Installing abr-pve-backup " not in session_text(session):
+        raise CheckFailed(f"{label}: the backup server did not say it installed the package on {node.name}")
+    installed = node.sh("dpkg-query -W -f '${Version}' abr-pve-backup")
+    lab.log(f"  {label}: {node.name} has abr-pve-backup {installed} again")
+
+
+@case("control-package-install", "backups and a restore that install the package on a node start their PVE task only "
+      "once PVE's daemons have the abr storage", "control", "restore")
+def control_package_install(lab):
+    # pvedaemon and pveproxy stop their old workers 5 s after a reload, and a task started through an old worker fails
+    # with "storage 'abr' does not exist". The node helper answers the install once no such worker is left.
+    with vm_with_job(lab, "cpins", "lvmthin") as vm:
+        node = vm.node
+        vm.write("a", data_mib=32)
+        vm.remember("1")
+        sessions = []
+        for attempt in (1, 2):
+            remove_package(lab, node)
+            session = backup(lab, vm, f"full {attempt} on a node without the package", "Full", full=True)
+            expect_installed(lab, session, node, f"full {attempt}")
+            sessions.append(session)
+        remove_package(lab, node)
+        restored, _ = restore_new(lab, vm, sessions[-1], vm.expected["1"], "restore on a node without the package",
+                                  node.name, lab.storages["lvmthin"]["name"], network=False)
+        expect_installed(lab, restored, node, "restore")
+        return notes_of(*sessions, restored)
+
+
 @case("control-tool-killed", "abr-nbd-tool killed during an incremental to SMB: no mount stays, the next backup "
       "holds every change", "control", "smb")
 def control_tool_killed(lab):
