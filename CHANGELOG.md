@@ -49,9 +49,15 @@ All notable changes to `abr-pve-backup` are recorded here.
   security fixes reach the nodes with Debian's updates. The package depends on
   `libcurl4t64`, `libssl3t64` and `zlib1g` for them, which every Proxmox VE
   node has already.
+- The package's `abr-nbd-tool` reads every backup under a folder in one run,
+  with `info --recursive` and `meta_load --recursive`, and tells whether a key
+  decrypts a backup, with `info --key`. The provider runs none of these, and
+  its backups and restores work as before.
 
 ### Fixed
 
+- `make deb` builds the package when `BUILD` is an absolute path. It failed
+  with "dpkg-shlibdeps found no dependencies".
 - Removing the package from a node no longer leaves the "abr" storage in
   `/etc/pve/storage.cfg` for good, with PVE warning "unsupported type 'abr'"
   on every `pvesm` and `pvesh` command of the node. The new prerm removes the

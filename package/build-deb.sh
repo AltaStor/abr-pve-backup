@@ -43,12 +43,14 @@ done
 install -m 0644 package/licenses/* "$doc/licenses/"
 
 # dpkg-shlibdeps names the packages of the shared libraries the binaries load; it reads a debian/control.
+# It runs in a scratch folder, so it gets the binaries by their absolute paths.
+libdir=$(realpath "$root/usr/lib/abr")
 scratch=$build/shlibdeps
 rm -rf "$scratch"
 mkdir -p "$scratch/debian"
 printf 'Source: abr-pve-backup\n\nPackage: abr-pve-backup\nArchitecture: any\n' > "$scratch/debian/control"
-shlibs=$(cd "$scratch" && dpkg-shlibdeps -O -e "$OLDPWD/$root/usr/lib/abr/abr-nbd-tool" \
-    -e "$OLDPWD/$root/usr/lib/abr/nbdkit-abr-plugin.so" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+shlibs=$(cd "$scratch" && dpkg-shlibdeps -O -e "$libdir/abr-nbd-tool" \
+    -e "$libdir/nbdkit-abr-plugin.so" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
 rm -rf "$scratch"
 [ -n "$shlibs" ] || { echo "dpkg-shlibdeps found no dependencies" >&2; exit 1; }
 
