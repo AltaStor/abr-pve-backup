@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://altastor.com/schemas/abr-pve/collection.schema.json",
+  "title": "ABR for Proxmox VE: collected configuration, version 1",
+  "description": "The manifest.json that ends the tar stream of the node helper's collect-config cluster and collect-config node. It lists what the stream holds, with checksums, and what the helper left out. Strict for writers; readers ignore fields they do not know.",
+  "type": "object",
+  "required": ["format", "version", "part", "node", "helper_version", "collected_at", "limits", "items", "skipped", "warnings", "complete"],
+  "properties": {
+    "format": { "const": "abr-pve-collection" },
+    "version": { "const": 1 },
+    "part": { "enum": ["cluster", "node"] },
+    "node": {
+      "description": "The name of the node that answered, as its /etc/hostname gives it.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$"
+    },
+    "helper_version": { "type": "string", "pattern": "^[0-9][A-Za-z0-9.+~-]{0,63}$" },
+    "collected_at": { "$ref": "#/$defs/timestamp" },
+    "seconds": { "description": "How long the collection took.", "type": "number", "minimum": 0 },
+    "complete": {
+      "description": "False when the helper stopped at a limit or at its time limit: every item that follows the stop is missing and the part is not a whole one.",
+      "type": "boolean"
+    },
+    "quorate": {
+      "description": "Cluster part only: whether the node was quorate when it collected. null when pvecm could not tell, for a node that is not in a cluster too.",
+      "type": ["boolean", "null"]
+    },
+    "database": { "$ref": "#/$defs/database" },
+    "limits": {
+      "type": "object",
+      "required": ["file_bytes", "part_bytes", "seconds"],
+      "properties": {
+        "file_bytes": { "description": "Largest file taken whole.", "type": "integer", "minimum": 1 },
+        "part_bytes": { "description": "Largest total of the files of this part.", "type": "integer", "minimum": 1 },
+        "seconds": { "description": "The time limit of the collection.", "type": "integer", "minimum": 1 }
+      }
+    },
+    "items": {
+      "description": "Every member of the stream but this manifest, in the order of the stream.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/item" }
+    },
+    "skipped": {
+      "description": "What the helper meant to take and did not.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "reason"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "reason": { "enum": ["too-large", "limit", "unreadable", "vanished", "name-too-long", "not-regular"] },
+          "detail": { "type": "string", "maxLength": 300 }
+        }
+      }
+    },
+    "warnings": {
+      "description": "Short sentences for the administrator. Never file content.",
+      "type": "array",
+      "items": { "type": "string", "maxLength": 300 }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "part": { "const": "cluster" } } },
+      "then": { "required": ["database", "quorate"] },
+      "else": { "properties": { "database": false, "quorate": false } }
+    }
+  ],
+  "$defs": {
+    "timestamp": {
+      "description": "UTC, whole seconds.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "database": {
+      "description": "What the helper made of /var/lib/pve-cluster/config.db, which it reads as files and never opens through SQLite. state is stable when two reads of config.db were equal and the files came with it, unstable when ten tries did not give two equal reads (the files are not in the stream), missing when the node has no database.",
+      "type": "object",
+      "required": ["state", "reads"],
+      "properties": {
+        "state": { "enum": ["stable", "unstable", "missing"] },
+        "reads": { "description": "How many times config.db was read in all.", "type": "integer", "minimum": 0 },
+        "db_bytes": { "type": "integer", "minimum": 0 },
+        "wal_bytes": { "description": "0 or absent when there is no WAL file.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "item": {
+      "type": "object",
+      "required": ["path", "type"],
+      "properties": {
+        "path": {
+          "description": "The member's name in the stream, with no leading slash, no .. and no empty parts.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "type": { "enum": ["file", "link"] },
+        "size": { "description": "Bytes of a file's content.", "type": "integer", "minimum": 0 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "link": { "description": "A link's target, as readlink gives it. Never followed.", "type": "string" },
+        "mode": { "description": "Permission bits, as an integer (0o640 is 416).", "type": "integer", "minimum": 0, "maximum": 4095 },
+        "uid": { "type": "integer", "minimum": 0 },
+        "gid": { "type": "integer", "minimum": 0 },
+        "mtime": { "type": "integer", "minimum": 0 },
+        "how": {
+          "description": "Node part only: restore for a file a restore may copy back onto a new installation, reference for a file kept for reading and for the guide.",
+          "enum": ["restore", "reference"]
+        }
+      },
+      "allOf": [
+        { "if": { "properties": { "type": { "const": "file" } } }, "then": { "required": ["size", "sha256"], "properties": { "link": false } } },
+        { "if": { "properties": { "type": { "const": "link" } } }, "then": { "required": ["link"], "properties": { "size": false, "sha256": false } } }
+      ]
+    }
+  }
+}

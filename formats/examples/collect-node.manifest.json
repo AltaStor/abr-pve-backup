@@ -1,0 +1,24 @@
+{
+  "format": "abr-pve-collection",
+  "version": 1,
+  "part": "node",
+  "node": "pve1",
+  "helper_version": "1.0.18",
+  "collected_at": "2026-12-15T12:30:04Z",
+  "seconds": 9.4,
+  "complete": true,
+  "limits": {"file_bytes": 1048576, "part_bytes": 67108864, "seconds": 120},
+  "items": [
+    {"path": "nodes/pve1/files/etc/hosts", "type": "file", "size": 301,
+     "sha256": "7777777777777777777777777777777777777777777777777777777777777777", "mode": 420, "uid": 0, "gid": 0, "mtime": 1797000000, "how": "restore"},
+    {"path": "nodes/pve1/files/etc/network/interfaces", "type": "file", "size": 530,
+     "sha256": "8888888888888888888888888888888888888888888888888888888888888888", "mode": 420, "uid": 0, "gid": 0, "mtime": 1797000000, "how": "reference"},
+    {"path": "nodes/pve1/files/root/.ssh/authorized_keys", "type": "link", "link": "/etc/pve/priv/authorized_keys", "how": "restore"},
+    {"path": "nodes/pve1/report.json", "type": "file", "size": 61234,
+     "sha256": "9999999999999999999999999999999999999999999999999999999999999999", "mode": 384, "uid": 0, "gid": 0, "mtime": 1797337804}
+  ],
+  "skipped": [
+    {"path": "/etc/default/big-file", "reason": "too-large", "detail": "2097152 bytes, the limit is 1048576"}
+  ],
+  "warnings": ["/etc/default/big-file was not taken: it is over the size limit"]
+}

@@ -6,6 +6,9 @@ reads run files and writes result files, and for abr-core, which writes run file
 
 - `run.schema.json` and `result.schema.json`: JSON Schema 2020-12, the normative definition.
 - `examples/`: a backup and a restore, each with its run file and result file.
+- `collect-config.md`, `collection.schema.json` and `report.schema.json`: what the node helper's `collect-config`
+  prints for an inventory backup, a tar stream that ends with a manifest, and the node report inside it. They have
+  their own document, which also lists the allowlist and the limits.
 - `validate.py FILE...`: checks files against the schemas, picking the schema by the `format` field. It needs the
   Python `jsonschema` package (`python3-jsonschema` on Debian).
 

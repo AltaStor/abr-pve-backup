@@ -1,0 +1,15 @@
+{
+  "format": "abr-pve-report",
+  "version": 1,
+  "node": "pve1",
+  "collected_at": "2026-12-15T12:30:04Z",
+  "commands": [
+    {"argv": ["pveversion", "-v"], "status": 0, "stdout": "proxmox-ve: 9.1.0 (running kernel: 6.17.2-1-pve)\npve-manager: 9.1.1\n", "seconds": 0.4},
+    {"argv": ["zpool", "status"], "status": 1, "stdout": "", "stderr": "no pools available\n", "seconds": 0.02},
+    {"argv": ["smartctl", "--scan"], "status": null, "stdout": "", "error": "not-installed"}
+  ],
+  "accounts": [
+    {"name": "root", "uid": 0, "gid": 0, "home": "/root", "shell": "/bin/bash"},
+    {"name": "backup", "uid": 34, "gid": 34, "home": "/var/backups", "shell": "/usr/sbin/nologin"}
+  ]
+}
