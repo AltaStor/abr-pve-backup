@@ -64,6 +64,10 @@ All notable changes to `abr-pve-backup` are recorded here.
   with `info --recursive` and `meta_load --recursive`, and tells whether a key
   decrypts a backup, with `info --key`. The provider runs none of these, and
   its backups and restores work as before.
+- The package's `abr-nbd-tool` takes `--group-write`, which opens a storage
+  folder its group may write into, as abr-core uses for the root of an SMB
+  repository that an admin shares by hand. The provider does not run it, and
+  its backups and restores work as before.
 
 ### Fixed
 
