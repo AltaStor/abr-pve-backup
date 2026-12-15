@@ -66,7 +66,8 @@ file from the two (checkpoint, integrity check); the helper does not try. C0 sho
 The files of `/etc/pve`. Take the regular files and links under it. Skip the names that begin with a dot at the top
 (`.version`, `.members`, `.vmlist`, `.clusterlog`, `.rrd`, `.debug`): they are pmxcfs's, not configuration. A file that
 cannot be read, or that vanishes while it is read, goes in `skipped` with its reason, and the part still goes on.
-`quorate` is the answer of `pvecm status` (`Quorate: Yes`); `null` when it cannot be told.
+`quorate` is the answer of `pvecm status` (`Quorate: Yes`); `null` when it cannot be told, and for a node in no
+cluster (no `/etc/pve/corosync.conf`).
 
 ### collect-config node
 
@@ -79,10 +80,9 @@ cannot be read, or that vanishes while it is read, goes in `skipped` with its re
 `<name>` is the node's name, the first label of `/etc/hostname`, the same as `node` in the manifest. Each allowlisted
 file carries `how`: `restore` or `reference` (D23).
 
-The allowlist is in the helper, never in the request. The list the rehearsals settled is in
-`/freedatavault/pve-config-c0/tools/collect_cfg.py` on the author's machine and below; take it as the starting point
-and tell abr-core's side before adding a path. A directory in the list means every regular file under it, links
-recorded, links to directories not followed.
+The allowlist is in the helper, never in the request: `@NODE_FILES` in `src/abr-node-helper`, the list the rehearsals
+settled, below. Tell abr-core's side before adding a path. A directory in the list means every regular file under it,
+links recorded, links to directories not followed. A path that is not there is left out without a word.
 
 ```
 restore    /etc/hostname /etc/hosts /etc/resolv.conf
@@ -103,6 +103,8 @@ restore    /etc/corosync/qdevice                   (the QDevice's own files; /et
 ```
 
 Account files (`/etc/passwd`, `/etc/shadow`, `/etc/group`) are not taken; the report lists the local accounts (D23).
+Nor are apt's credentials, `/etc/apt/auth.conf` and `/etc/apt/auth.conf.d`, which hold the subscription key: a new
+installation gets its own.
 
 ### The report
 
@@ -134,13 +136,18 @@ The limits are in the manifest's `limits`, so that abr-core sees the ones the he
 | the files of the part, together | 320 MiB (pmxcfs holds at most 128 MiB and the part carries it twice) | 64 MiB |
 | time | 120 s | 120 s |
 
-A file over the limit is not cut: it is skipped and listed (`too-large`). When the total or the time runs out, the helper
-stops adding files, still writes the manifest, sets `complete: false` and says so in `warnings`. abr-core marks the
-backup partial.
+A file over the limit is not cut: it is skipped and listed (`too-large`). The database files of the cluster part are not
+held to the file limit, only to the part's. When the total or the time runs out, the helper stops adding files, lists
+the file it stopped at (`limit`), still writes the manifest, sets `complete: false` and says so in `warnings`. abr-core
+marks the backup partial. The report's commands share the part's time: each gets 20 seconds or what is left, and once
+nothing is left the rest are `timeout` without running. The node part takes its files first and runs the commands
+after them.
 
 ## Tests
 
-Tests of the command, in a new `t/collect.t` or in `t/helper.t`, under the scratch root `ABR_NODE_HELPER_ROOT` as the helper's other tests run: a stand-in `/etc/pve`, a stand-in
-database that changes between reads, a file over the limit, a link, a name of 300 bytes, a file that cannot be read.
-Read the stream back with Python's `tarfile` (abr-core's tests do) or with `tar -tvf -`, and check it with `validate.py`
-and the manifest's checksums.
+`t/collect.t` runs the command under the scratch root `ABR_NODE_HELPER_ROOT`, as the helper's other tests run: a
+stand-in `/etc/pve` and node, a database that changes between reads (its WAL is a FIFO, so that the test changes the
+database exactly while the helper waits on the WAL), a node in no cluster, a file over the limit, links, a name longer
+than 255 bytes, a command that hangs, a part over its size limit, and a check that nothing under the root was written.
+It reads the stream back and checks every member against the manifest's sizes and checksums. Under the scratch root
+`ABR_COLLECT_LIMITS=FILE,PART,SECONDS` sets lower limits. `validate.py` checks a manifest or report against its schema.

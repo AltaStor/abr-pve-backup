@@ -37,19 +37,25 @@
 #   remove-token INVENTORY   removes the inventory's API token of abr@pve
 #   remove-key INVENTORY     removes the inventory's line from the shared authorized_keys
 #   update-helper            replaces this script with the one on standard input, after checking that it runs
+#   collect-config PART      streams the configuration of the cluster or of this node, PART cluster or node, as a tar
+#                            that ends with its manifest, for an inventory backup; it only reads
 #
 # Anything else is refused. Every request, granted or refused, is logged to syslog as abr-node-helper.
 #
 use strict;
 use warnings;
 
+use Digest::SHA ();
+use Encode ();
 use Fcntl qw(O_CREAT O_EXCL O_WRONLY LOCK_EX LOCK_NB);
 use File::Temp qw(tempfile);
 use IO::Select;
 use IO::Socket::UNIX;
+use IPC::Open3 ();
 use JSON::PP;
 use POSIX ();
 use Socket qw(SOCK_STREAM SOL_SOCKET SO_PEERCRED);
+use Symbol ();
 use Sys::Syslog qw(openlog syslog closelog);
 use Time::HiRes ();
 use Time::Local qw(timegm);
@@ -897,6 +903,450 @@ sub update_helper {
     answer({ helper => $version->{helper} });
 }
 
+# ---- the configuration of the node and the cluster ------------------------------------------------------------------
+
+# collect-config streams what an inventory backup holds, as formats/collect-config.md describes it: a tar of regular
+# files and links that ends with manifest.json. It only reads. No file is written and no service is touched, and
+# config.db is read as a file, never through SQLite, since pmxcfs holds no lock on it.
+my $PVE_DIR = "$ROOT/etc/pve";
+my $DATABASE = "$ROOT/var/lib/pve-cluster/config.db";
+my $COROSYNC_DIR = "$ROOT/etc/corosync";
+my %COLLECT_LIMITS = (
+    cluster => { file_bytes => 8 << 20, part_bytes => 320 << 20, seconds => 120 },
+    node => { file_bytes => 1 << 20, part_bytes => 64 << 20, seconds => 120 },
+);
+# Tests under a scratch root may set lower limits, as file bytes, part bytes and seconds.
+if ($ROOT && ($ENV{ABR_COLLECT_LIMITS} // '') =~ m/^([0-9]{1,12}),([0-9]{1,12}),([0-9]{1,4})$/) {
+    my @limits = (0 + $1, 0 + $2, 0 + $3);
+    @{$_}{qw(file_bytes part_bytes seconds)} = @limits for values %COLLECT_LIMITS;
+}
+my $DATABASE_TRIES = 10;
+my $COMMAND_SECONDS = 20;
+my $COMMAND_OUTPUT = 1 << 20;
+my $COMMAND_ERRORS = 64 << 10;
+my $MAX_MEMBER_NAME = 255;
+
+# The files of a node part, each with what a restore does with it: restore copies it back onto a new installation,
+# reference keeps it for reading and for the guide. A folder stands for every file under it.
+my @NODE_FILES = (
+    [restore => qw(/etc/hostname /etc/hosts /etc/resolv.conf)],
+    [reference => qw(/etc/network/interfaces /etc/network/interfaces.d /usr/local/lib/systemd/network
+        /etc/systemd/network)],
+    [restore => qw(/etc/ssh/ssh_config /etc/ssh/ssh_config.d /etc/ssh/sshd_config /etc/ssh/sshd_config.d
+        /etc/ssh/ssh_host_*)],
+    [restore => qw(/root/.ssh /root/.bashrc /root/.profile /root/.forward)],
+    [reference => qw(/etc/fstab /etc/kernel/cmdline /etc/kernel/proxmox-boot-uuids)],
+    [restore => qw(/etc/hostid /etc/zfs /etc/ceph)],
+    [restore => qw(/etc/iscsi /var/lib/iscsi /etc/multipath.conf /etc/multipath /etc/mdadm /etc/crypttab)],
+    [restore => qw(/etc/lvm/lvm.conf /etc/lvm/lvmlocal.conf /etc/lvm/profile)],
+    [reference => qw(/etc/lvm/backup)],
+    [restore => qw(/etc/modules /etc/modules-load.d /etc/modprobe.d /etc/sysctl.conf /etc/sysctl.d /etc/udev/rules.d
+        /etc/default)],
+    [restore => qw(/etc/apt /etc/vzdump.conf /etc/chrony /etc/ntp.conf /etc/timezone)],
+    [restore => qw(/etc/aliases /etc/mailname /etc/postfix/main.cf /etc/postfix/sasl_passwd)],
+    [restore => qw(/etc/cron.d /etc/crontab /var/spool/cron/crontabs /etc/systemd/system /etc/sudoers.d /usr/local/bin
+        /usr/local/sbin)],
+    [restore => qw(/etc/iptables /etc/nftables.conf)],
+    [restore => qw(/etc/corosync/qdevice)],
+);
+# Files in a restore folder that belong to the old disks, and are kept for reference only.
+my %REFERENCE_FILES = map { $_ => 1 } qw(/etc/zfs/zpool.cache);
+# What a folder of the list holds that is never taken: apt's credentials, the subscription key among them, which a new
+# installation gets anew.
+my %LEFT_OUT = map { $_ => 1 } qw(/etc/apt/auth.conf /etc/apt/auth.conf.d);
+
+# The report's commands, run in this order with no shell. abr-core's guide reads their output as they printed it.
+my @REPORT_COMMANDS = (
+    [qw(pveversion -v)], [qw(hostnamectl)], [qw(ip -j addr)], [qw(ip -j link)], [qw(ip -j route)], [qw(lsblk -J -O)],
+    [qw(lsblk -f)], [qw(pvs)], [qw(vgs)], [qw(lvs)], [qw(zpool status)], [qw(zpool list)], [qw(pvesm status)],
+    [qw(apt-mark showmanual)], [qw(apt-cache policy)], [qw(lscpu)], [qw(lsmod)], [qw(smartctl --scan)], [qw(mount)],
+    [qw(df -h)], [qw(sysctl -a)], [qw(proxmox-boot-tool status)], [qw(pvecm status)], [qw(lspci -nn)],
+    [qw(cat /proc/cmdline)], [qw(findmnt -J)], [qw(timedatectl)],
+);
+
+sub utc_time {
+    my ($time) = @_;
+
+    return POSIX::strftime('%Y-%m-%dT%H:%M:%SZ', gmtime(int($time)));
+}
+
+# ---- the tar stream ----
+
+# One ustar header block. The members are root's, mode 0600, in the tar itself; their real modes, owners and times are
+# in the manifest, since pmxcfs shows every file as root:www-data.
+sub ustar_block {
+    my ($name, $type, $size, $link, $mtime) = @_;
+
+    my $block = pack('a100 a8 a8 a8 a12 a12 a8 a1 a100 a6 a2 a32 a32 a8 a8 a155 a12',
+        $name, sprintf('%07o', 0600), sprintf('%07o', 0), sprintf('%07o', 0), sprintf('%011o', $size),
+        sprintf('%011o', $mtime), ' ' x 8, $type, $link, "ustar\0", '00', 'root', 'root', '', '', '', '');
+    substr($block, 148, 8) = sprintf("%06o\0 ", unpack('%32C*', $block));
+    return $block;
+}
+
+# A pax record, "LENGTH key=value\n", whose length counts itself.
+sub pax_record {
+    my ($key, $value) = @_;
+
+    my $body = " $key=$value\n";
+    my $digits = 1;
+    $digits++ while length(length($body) + $digits) > $digits;
+    return (length($body) + $digits) . $body;
+}
+
+sub padding {
+    my ($size) = @_;
+
+    return "\0" x ((512 - $size % 512) % 512);
+}
+
+# Writes one member. A name or link target longer than ustar holds goes in a pax header before it.
+sub write_member {
+    my ($collection, $name, $type, $content, $link) = @_;
+
+    my $mtime = int($collection->{start});
+    my $out = '';
+    if (length($name) > 100 || length($link // '') > 100) {
+        my $records = pax_record(path => $name);
+        $records .= pax_record(linkpath => $link) if length($link // '') > 100;
+        my ($base) = $name =~ m{([^/]{1,80})$};
+        $out .= ustar_block("PaxHeader/$base", 'x', length($records), '', $mtime) . $records
+            . padding(length($records));
+    }
+    my $size = $type eq '0' ? length($content) : 0;
+    $out .= ustar_block(substr($name, 0, 100), $type, $size, substr($link // '', 0, 100), $mtime);
+    $out .= $content . padding($size) if $size;
+    print STDOUT $out or fail("writing the stream: $!");
+}
+
+# ---- what goes into a part ----
+
+sub new_collection {
+    my ($part, $node) = @_;
+
+    return {
+        part => $part, node => $node, limits => $COLLECT_LIMITS{$part}, start => Time::HiRes::time(),
+        items => [], skipped => [], warnings => [], bytes => 0, seen => {}, stopped => undef,
+    };
+}
+
+sub warn_of {
+    my ($collection, $text) = @_;
+
+    push @{ $collection->{warnings} }, substr($text, 0, 300);
+}
+
+# A path on the node as the manifest names it, without the scratch root of the tests.
+sub node_path {
+    my ($path) = @_;
+
+    my $shown = substr($path, length($ROOT));
+    utf8::decode($shown);
+    return $shown;
+}
+
+sub skip {
+    my ($collection, $path, $reason, $detail) = @_;
+
+    push @{ $collection->{skipped} }, {
+        path => node_path($path), reason => $reason, defined($detail) ? (detail => substr($detail, 0, 300)) : (),
+    };
+    return undef;
+}
+
+# Stops adding files at a limit: what follows is missing, and the part is not a whole one.
+sub stop_at {
+    my ($collection, $path, $why) = @_;
+
+    $collection->{stopped} = $why;
+    warn_of($collection, "The $collection->{part} part stops at $why, so files are missing from it");
+    return skip($collection, $path, 'limit', $why);
+}
+
+sub out_of_time {
+    my ($collection) = @_;
+
+    return Time::HiRes::time() - $collection->{start} > $collection->{limits}{seconds};
+}
+
+# The member name as text for the manifest, or undef with the path skipped when the name is too long or not UTF-8.
+sub member_text {
+    my ($collection, $path, $name) = @_;
+
+    return skip($collection, $path, 'name-too-long', length($name) . ' bytes') if length($name) > $MAX_MEMBER_NAME;
+    my $text = $name;
+    return skip($collection, $path, 'unreadable', 'its name is not UTF-8') if !utf8::decode($text);
+    return $text;
+}
+
+sub add_file {
+    my ($collection, $path, $name, $content, $stat, $how) = @_;
+
+    my $text = member_text($collection, $path, $name) // return;
+    write_member($collection, $name, '0', $content);
+    $collection->{bytes} += length($content);
+    push @{ $collection->{items} }, {
+        path => $text, type => 'file', size => length($content), sha256 => Digest::SHA::sha256_hex($content),
+        mode => $stat->[2] & 07777, uid => 0 + $stat->[4], gid => 0 + $stat->[5], mtime => 0 + $stat->[9],
+        defined($how) ? (how => $how) : (),
+    };
+}
+
+# Takes one file or link; a folder is walked. A link is recorded, never followed. $exempt takes a file of any size
+# within the part's limit, as the database is.
+sub take {
+    my ($collection, $path, $name, $how, $exempt) = @_;
+
+    return if $collection->{stopped} || $collection->{seen}{$name}++;
+    return stop_at($collection, $path, "its time limit of $collection->{limits}{seconds} s") if out_of_time($collection);
+    my @stat = lstat($path) or return skip($collection, $path, 'vanished', "$!");
+    my $shown = node_path($path);
+    return if defined($how) && $LEFT_OUT{$shown};
+    $how = 'reference' if defined($how) && $REFERENCE_FILES{$shown};
+    if (-l _) {
+        my $target = readlink($path) // return skip($collection, $path, 'vanished', "$!");
+        my $text = member_text($collection, $path, $name) // return;
+        utf8::decode(my $link = $target) or return skip($collection, $path, 'unreadable', 'its target is not UTF-8');
+        write_member($collection, $name, '2', '', $target);
+        push @{ $collection->{items} }, { path => $text, type => 'link', link => $link, defined($how) ? (how => $how) : () };
+        return;
+    }
+    if (-d _) {
+        opendir(my $dh, $path) or return skip($collection, $path, 'unreadable', "$!");
+        my @entries = sort grep { $_ ne '.' && $_ ne '..' } readdir($dh);
+        closedir($dh);
+        take($collection, "$path/$_", "$name/$_", $how) for @entries;
+        return;
+    }
+    return skip($collection, $path, 'not-regular') if !-f _;
+    my $limits = $collection->{limits};
+    return skip($collection, $path, 'too-large', "$stat[7] bytes, the limit is $limits->{file_bytes}")
+        if !$exempt && $stat[7] > $limits->{file_bytes};
+    return stop_at($collection, $path, "its size limit of $limits->{part_bytes} bytes")
+        if $collection->{bytes} + $stat[7] > $limits->{part_bytes};
+    open(my $fh, '<:raw', $path) or return skip($collection, $path, $!{ENOENT} ? 'vanished' : 'unreadable', "$!");
+    my $content = do { local $/; <$fh> };
+    close($fh);
+    return skip($collection, $path, 'unreadable', 'it could not be read whole') if !defined($content);
+    return skip($collection, $path, 'too-large', length($content) . " bytes, the limit is $limits->{file_bytes}")
+        if !$exempt && length($content) > $limits->{file_bytes};
+    add_file($collection, $path, $name, $content, \@stat, $how);
+}
+
+# ---- the cluster part ----
+
+# The database as two plain files, config.db and its WAL, read in the order config.db, WAL, config.db. When the two
+# reads of config.db are equal the pair is consistent; abr-core makes the single file from it. When they differ, the
+# helper starts again, ten times at most.
+sub take_database {
+    my ($collection) = @_;
+
+    my $wal = "$DATABASE-wal";
+    my $reads = 0;
+    if (!-e $DATABASE) {
+        warn_of($collection, 'The node has no cluster database; the file tree of /etc/pve is all the part holds');
+        return { state => 'missing', reads => 0 };
+    }
+    for (1 .. $DATABASE_TRIES) {
+        my @stat = lstat($DATABASE);
+        my $first = read_file($DATABASE);
+        $reads++;
+        my @wal_stat = lstat($wal);
+        my $log = @wal_stat ? read_file($wal) : undef;
+        my $again = eval { Digest::SHA->new(256)->addfile($DATABASE, 'b')->hexdigest };
+        $reads++;
+        next if !defined($first) || !defined($again) || Digest::SHA::sha256_hex($first) ne $again;
+        my $size = length($first) + length($log // '');
+        if ($collection->{bytes} + $size > $collection->{limits}{part_bytes}) {
+            stop_at($collection, $DATABASE, "its size limit of $collection->{limits}{part_bytes} bytes");
+            return { state => 'unstable', reads => $reads };
+        }
+        add_file($collection, $DATABASE, 'cluster/raw/config.db', $first, \@stat);
+        add_file($collection, $wal, 'cluster/raw/config.db-wal', $log, \@wal_stat) if defined($log);
+        $collection->{seen}{$_} = 1 for 'cluster/raw/config.db', 'cluster/raw/config.db-wal';
+        return { state => 'stable', reads => $reads, db_bytes => length($first), wal_bytes => length($log // '') };
+    }
+    warn_of($collection, "config.db changed between every two reads in $DATABASE_TRIES tries, so the part has no copy "
+        . 'of the database; the file tree of /etc/pve is in it');
+    return { state => 'unstable', reads => $reads };
+}
+
+# Whether the node is quorate, as pvecm says; null for a node in no cluster, or when pvecm cannot tell.
+sub cluster_quorate {
+    my ($collection) = @_;
+
+    return undef if !-e "$PVE_DIR/corosync.conf";
+    my $status = run_for_report($collection, ['pvecm', 'status']);
+    return $status->{stdout} =~ m/^Quorate:\s+Yes\b/m ? JSON::PP::true
+        : $status->{stdout} =~ m/^Quorate:\s+No\b/m ? JSON::PP::false : undef;
+}
+
+sub collect_cluster {
+    my ($collection) = @_;
+
+    my $database = take_database($collection);
+    if (-d $PVE_DIR) {
+        # The names that begin with a dot at the top are pmxcfs's own, not configuration.
+        opendir(my $dh, $PVE_DIR) or fail("reading $PVE_DIR: $!");
+        my @entries = sort grep { !m/^\./ } readdir($dh);
+        closedir($dh);
+        take($collection, "$PVE_DIR/$_", "cluster/pve/$_") for @entries;
+    } else {
+        warn_of($collection, '/etc/pve is not there: pve-cluster does not run on this node');
+    }
+    take($collection, "$COROSYNC_DIR/$_", "cluster/corosync/$_") for grep { -e "$COROSYNC_DIR/$_" } qw(authkey corosync.conf);
+    return (quorate => cluster_quorate($collection), database => $database);
+}
+
+# ---- the node part ----
+
+# The program a report command runs, from the fixed PATH; undef when it is not installed.
+sub find_program {
+    my ($name) = @_;
+
+    for my $folder (split(/:/, $ENV{PATH})) {
+        return "$folder/$name" if -f "$folder/$name" && -x _;
+    }
+    return undef;
+}
+
+# Text from a command or a file as UTF-8, with invalid bytes replaced.
+sub as_text {
+    my ($bytes) = @_;
+
+    return Encode::decode('UTF-8', $bytes // '');
+}
+
+# Runs a command for the report with no shell, within its own time limit and the part's, its output cut at a limit.
+sub run_for_report {
+    my ($collection, $argv) = @_;
+
+    my $entry = { argv => [@$argv] };
+    my $program = find_program($argv->[0]);
+    return { %$entry, status => undef, stdout => '', error => 'not-installed' } if !$program;
+    my $left = $collection->{limits}{seconds} - (Time::HiRes::time() - $collection->{start});
+    my $seconds = $left < $COMMAND_SECONDS ? int($left) : $COMMAND_SECONDS;
+    return { %$entry, status => undef, stdout => '', error => 'timeout', seconds => 0 } if $seconds < 1;
+
+    my $start = Time::HiRes::time();
+    my ($in, $out, $errors) = (undef, undef, Symbol::gensym());
+    # timeout runs the command in a process group of its own and ends the whole group at the limit.
+    my $pid = eval {
+        IPC::Open3::open3($in, $out, $errors, 'timeout', '-k', '2', $seconds, $program, @$argv[1 .. $#$argv]);
+    };
+    return { %$entry, status => undef, stdout => '', error => 'not-installed' } if !$pid;
+    close($in);
+    my ($stdout, $stderr, $truncated) = ('', '', 0);
+    my $select = IO::Select->new($out, $errors);
+    my $deadline = $start + $seconds + 5;
+    while ($select->count && (my $wait = $deadline - Time::HiRes::time()) > 0) {
+        for my $handle ($select->can_read($wait)) {
+            my $got = sysread($handle, my $chunk, 1 << 16);
+            if (!$got) {
+                $select->remove($handle);
+                next;
+            }
+            if (fileno($handle) == fileno($out)) {
+                if (length($stdout) < $COMMAND_OUTPUT) {
+                    $stdout .= $chunk;
+                } else {
+                    $truncated = 1;
+                }
+            } elsif (length($stderr) < $COMMAND_ERRORS) {
+                $stderr .= $chunk;
+            }
+        }
+    }
+    # timeout itself did not end the command: it is ended here.
+    kill('KILL', $pid) if $select->count;
+    waitpid($pid, 0);
+    my $wait_status = $?;
+    if (length($stdout) > $COMMAND_OUTPUT) {
+        $stdout = substr($stdout, 0, $COMMAND_OUTPUT);
+        $truncated = 1;
+    }
+    my $result = { %$entry, stdout => as_text($stdout), seconds => 0 + sprintf('%.2f', Time::HiRes::time() - $start) };
+    my $code = $wait_status >> 8;
+    if ($select->count || ($wait_status & 127) || $code == 124 || $code == 137) {
+        @$result{qw(status error)} = (undef, 'timeout');
+    } else {
+        $result->{status} = $code;
+    }
+    $result->{stderr} = as_text(substr($stderr, 0, $COMMAND_ERRORS)) if ($result->{status} // -1) != 0;
+    $result->{truncated} = JSON::PP::true if $truncated;
+    return $result;
+}
+
+# What the node's commands print about its version, disks, pools, network and packages, and its local accounts: name,
+# IDs, home and shell, and nothing else of the line.
+sub node_report {
+    my ($collection) = @_;
+
+    my @commands = map { run_for_report($collection, $_) } @REPORT_COMMANDS;
+    my @accounts;
+    for my $line (split(/\n/, read_file("$ROOT/etc/passwd") // '')) {
+        my ($name, undef, $uid, $gid, undef, $home, $shell) = split(/:/, $line, -1);
+        next if !defined($shell) || $name eq '' || $uid !~ m/^[0-9]{1,10}$/ || $gid !~ m/^[0-9]{1,10}$/;
+        push @accounts, {
+            name => as_text($name), uid => 0 + $uid, gid => 0 + $gid, home => as_text($home), shell => as_text($shell),
+        };
+    }
+    return {
+        format => 'abr-pve-report', version => 1, node => $collection->{node}, collected_at => utc_time(time()),
+        commands => \@commands, accounts => \@accounts,
+    };
+}
+
+sub collect_node {
+    my ($collection) = @_;
+
+    my $base = "nodes/$collection->{node}";
+    for my $group (@NODE_FILES) {
+        my ($how, @paths) = @$group;
+        for my $path (@paths) {
+            for my $found ($path =~ m/\*/ ? sort(glob("$ROOT$path")) : "$ROOT$path") {
+                next if !-e $found && !-l $found;
+                take($collection, $found, "$base/files" . substr($found, length($ROOT)), $how);
+            }
+        }
+    }
+    my $report = $JSON->encode(node_report($collection));
+    add_file($collection, "$ROOT/report.json", "$base/report.json", $report, [0, 0, 0600, 0, 0, 0, 0, 0, 0, time()]);
+    return ();
+}
+
+# Streams one part of the configuration, cluster or node, as a tar that ends with its manifest.
+sub collect_config {
+    my ($part) = @_;
+
+    ($part) = ($part // '') =~ m/^(cluster|node)$/ or refuse('collect-config takes cluster or node');
+    my ($node) = (read_file("$ROOT/etc/hostname") // '') =~ m/^\s*([A-Za-z0-9][A-Za-z0-9-]{0,62})(?:[.\s]|$)/
+        or fail('/etc/hostname gives no node name');
+    binmode(STDOUT);
+    my $collection = new_collection($part, $node);
+    my %fields = $part eq 'cluster' ? collect_cluster($collection) : collect_node($collection);
+    my $manifest = {
+        format => 'abr-pve-collection',
+        version => 1,
+        part => $part,
+        node => $node,
+        helper_version => $VERSION,
+        collected_at => utc_time($collection->{start}),
+        seconds => 0 + sprintf('%.1f', Time::HiRes::time() - $collection->{start}),
+        complete => $collection->{stopped} ? JSON::PP::false : JSON::PP::true,
+        limits => $collection->{limits},
+        %fields,
+        items => $collection->{items},
+        skipped => $collection->{skipped},
+        warnings => $collection->{warnings},
+    };
+    write_member($collection, 'manifest.json', '0', $JSON->encode($manifest));
+    print STDOUT "\0" x 1024 or fail("writing the stream: $!");
+    close(STDOUT) or fail("writing the stream: $!");
+    note('info', "collected the $part part: " . scalar(@{ $collection->{items} }) . " members, $collection->{bytes} "
+        . 'bytes' . ($collection->{stopped} ? ", stopped at $collection->{stopped}" : ''));
+}
+
 # ---- the request ----------------------------------------------------------------------------------------------------
 
 my @request = request();
@@ -927,13 +1377,15 @@ my %commands = (
     'remove-token' => \&remove_token,
     'remove-key' => \&remove_key,
     'update-helper' => \&update_helper,
+    'collect-config' => \&collect_config,
 );
 my $handler = $commands{$command} or refuse("unknown command $command");
 # How many arguments each command takes, at least and at most; a request with more or fewer is refused rather than cut
 # short.
 my %arity = (
     (map { $_ => [1, 1] }
-        qw(package-status put-run get-result remove-run clean-restore hand-secrets remove-token remove-key)),
+        qw(package-status put-run get-result remove-run clean-restore hand-secrets remove-token remove-key
+            collect-config)),
     'stop-run' => [2, 2],
     'clean-backup' => [1, 2],
 );
