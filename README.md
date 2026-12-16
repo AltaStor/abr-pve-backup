@@ -238,11 +238,12 @@ rejects NBD devices stays as it is, and so does any other filter, with a warning
 regular files and links that ends with `manifest.json`, as [formats/collect-config.md](formats/collect-config.md)
 fixes it; abr-core checks the stream, builds the backup and encrypts it. The cluster part holds `config.db` and its
 WAL, read as plain files in the order database, WAL, database and taken only when the two reads of the database are
-equal (ten tries), the files of `/etc/pve` and the corosync key and configuration. The node part holds the files of a
-fixed allowlist, each marked `restore` or `reference`, and a report of what read-only commands such as `pveversion -v`,
-`lsblk -J -O` and `zpool status` print, with the local accounts. The helper only reads: it writes no file, not even a
-temporary one, opens no database through SQLite, follows no link and logs no content. A part has limits of size and
-time, and a file over the limit is listed rather than cut.
+equal and the WAL did not start again meanwhile (ten tries), the files of `/etc/pve` and the corosync key and
+configuration. The node part holds the files of a fixed allowlist, each marked `restore` or `reference`, and a
+report of what read-only commands such as `pveversion -v`, `lsblk -J -O` and `zpool status` print, with the local
+accounts. The helper only reads: it writes no file, not even a temporary one, opens no database through SQLite,
+follows no link and logs no content. A part has limits of size and time, and a file over the limit is listed rather
+than cut.
 
 **Updates.** abr-core compares the helper in its package with the one in `/etc/pve` before each run and runs
 `update-helper` with a newer one. A command that is running keeps its code, since Perl compiles the script when it

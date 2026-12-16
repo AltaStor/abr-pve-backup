@@ -921,6 +921,7 @@ if ($ROOT && ($ENV{ABR_COLLECT_LIMITS} // '') =~ m/^([0-9]{1,12}),([0-9]{1,12}),
     @{$_}{qw(file_bytes part_bytes seconds)} = @limits for values %COLLECT_LIMITS;
 }
 my $DATABASE_TRIES = 10;
+my $LOG_HEADER_BYTES = 32;
 my $COMMAND_SECONDS = 20;
 my $COMMAND_OUTPUT = 1 << 20;
 my $COMMAND_ERRORS = 64 << 10;
@@ -1135,9 +1136,22 @@ sub take {
 
 # ---- the cluster part ----
 
-# The database as two plain files, config.db and its WAL, read in the order config.db, WAL, config.db. When the two
-# reads of config.db are equal the pair is consistent; abr-core makes the single file from it. When they differ, the
-# helper starts again, ten times at most.
+# The header at the start of the WAL, empty when there is no log.
+sub log_header {
+    my ($wal) = @_;
+
+    open(my $fh, '<:raw', $wal) or return '';
+    my $header = '';
+    read($fh, $header, $LOG_HEADER_BYTES);
+    close($fh);
+    return $header;
+}
+
+# The database as two plain files, config.db and its WAL, read in the order config.db, WAL, config.db, then the header of
+# the WAL again. The pair is consistent when config.db and the header did not change; abr-core makes the single file from
+# it. Equal reads of config.db are not enough: a log that starts again while it is read gives its old beginning and none
+# of the later frames, which takes pages of the database back. It writes its new header before it overwrites a frame.
+# When either changed, the helper starts again, ten times at most.
 sub take_database {
     my ($collection) = @_;
 
@@ -1156,6 +1170,7 @@ sub take_database {
         my $again = eval { Digest::SHA->new(256)->addfile($DATABASE, 'b')->hexdigest };
         $reads++;
         next if !defined($first) || !defined($again) || Digest::SHA::sha256_hex($first) ne $again;
+        next if log_header($wal) ne substr($log // '', 0, $LOG_HEADER_BYTES);
         my $size = length($first) + length($log // '');
         if ($collection->{bytes} + $size > $collection->{limits}{part_bytes}) {
             stop_at($collection, $DATABASE, "its size limit of $collection->{limits}{part_bytes} bytes");
@@ -1166,7 +1181,7 @@ sub take_database {
         $collection->{seen}{$_} = 1 for 'cluster/raw/config.db', 'cluster/raw/config.db-wal';
         return { state => 'stable', reads => $reads, db_bytes => length($first), wal_bytes => length($log // '') };
     }
-    warn_of($collection, "config.db changed between every two reads in $DATABASE_TRIES tries, so the part has no copy "
+    warn_of($collection, "config.db or its WAL changed during each of $DATABASE_TRIES reads, so the part has no copy "
         . 'of the database; the file tree of /etc/pve is in it');
     return { state => 'unstable', reads => $reads };
 }

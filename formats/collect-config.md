@@ -56,7 +56,9 @@ the file names).
 | `manifest.json` | the last member |
 
 The database. Reading `config.db` and `config.db-wal` as plain files, in this order: `config.db`, `config.db-wal`,
-`config.db` again. When the two reads of `config.db` differ, start again, ten times at most. When they are equal, send
+`config.db` again, then the first 32 bytes of `config.db-wal` again. When the two reads of `config.db` differ, or the
+log's header is no longer the one of the copy, start again, ten times at most. Equal reads of `config.db` alone are not
+enough: a log that starts again while it is read gives its old beginning without the later frames. Otherwise send
 `cluster/raw/config.db` and `cluster/raw/config.db-wal`, and put `database: {"state": "stable", "reads": N, ...}` in the
 manifest. When ten tries give no two equal reads, send no `raw` member and put `"state": "unstable"` in the manifest and
 a warning; the file tree still goes. A node with no `config.db` has `"state": "missing"`. abr-core makes the single

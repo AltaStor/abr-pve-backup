@@ -4,7 +4,8 @@
 #
 # abr-node-helper collect-config, run under a scratch root with stand-ins for pvecm, pveversion and a command that
 # hangs: each part is a tar that ends with its manifest, whose items match the members; the database is taken only
-# when two reads of it are equal; the node's files carry restore or reference; links are recorded and not followed;
+# when two reads of it are equal and the header of its log stays; the node's files carry restore or reference; links are
+# recorded and not followed;
 # what is too large, too long or over a limit is listed; nothing on the node is written.
 
 use strict;
@@ -197,21 +198,23 @@ subtest 'the cluster part' => sub {
     is_deeply(snapshot(), $before, 'nothing on the node was written');
 };
 
-# The WAL is a FIFO here: the helper waits on it between its two reads of config.db, so a writer changes config.db
-# exactly while the helper reads. The writer pauses after each round, so that it opens the FIFO again only once the
-# helper has closed it and waits for the next round.
+# The WAL is a FIFO here: the helper waits on it for every read of the log, so a writer decides what each read gets and
+# changes config.db exactly while the helper reads. A step is the log to hand over and, when config.db changes before
+# that, its new content. The writer pauses after each step, so that it opens the FIFO again only once the helper has
+# closed it and waits for the next one.
 sub database_changing {
-    my ($changes, $rounds) = @_;
+    my (@steps) = @_;
 
     my $wal = "$DATABASE-wal";
     unlink($wal);
     POSIX::mkfifo($wal, 0600) or die "mkfifo: $!";
     my $pid = fork() // die "fork: $!";
     if ($pid == 0) {
-        for my $round (1 .. $rounds) {
+        for my $step (@steps) {
+            my ($log, $database) = @$step;
             open(my $fh, '>', $wal) or POSIX::_exit(1);
-            write_text($DATABASE, "SQLite format 3\0db-$round", 0600) if $round <= $changes;
-            print {$fh} "wal-$round";
+            write_text($DATABASE, $database, 0600) if defined($database);
+            print {$fh} $log;
             close($fh);
             select(undef, undef, undef, 0.3);
         }
@@ -220,8 +223,15 @@ sub database_changing {
     return $pid;
 }
 
+sub changed {
+    my ($round) = @_;
+
+    return [ "wal-$round", "SQLite format 3\0db-$round" ];
+}
+
 subtest 'a database that changes while it is read' => sub {
-    my $pid = database_changing(3, 4);
+    # The log is read once in a try that finds config.db changed, and twice in the try that is taken.
+    my $pid = database_changing((map { changed($_) } 1 .. 3), ['wal-4'], ['wal-4']);
     my ($manifest, $members) = collect('cluster');
     end_writer($pid);
     is($manifest->{database}{state}, 'stable', 'stable once two reads are equal');
@@ -229,13 +239,13 @@ subtest 'a database that changes while it is read' => sub {
     is($members->{'cluster/raw/config.db'}{content}, "SQLite format 3\0db-3", 'the copy of the stable reads');
     is($members->{'cluster/raw/config.db-wal'}{content}, 'wal-4', 'with the WAL read between them');
 
-    $pid = database_changing(10, 10);
+    $pid = database_changing(map { changed($_) } 1 .. 10);
     ($manifest, $members) = collect('cluster');
     end_writer($pid);
     is($manifest->{database}{state}, 'unstable', 'unstable after ten tries');
     is($manifest->{database}{reads}, 20, 'each try read config.db twice');
     ok(!grep({ m{^cluster/raw/} } keys %$members), 'no copy of the database is sent');
-    like($manifest->{warnings}[0], qr/changed between every two reads/, 'and the manifest says why');
+    like($manifest->{warnings}[0], qr/changed during each of 10 reads/, 'and the manifest says why');
     ok($members->{'cluster/pve/storage.cfg'}, 'the file tree still goes');
 
     unlink("$DATABASE-wal");
@@ -243,6 +253,17 @@ subtest 'a database that changes while it is read' => sub {
     ($manifest) = collect('cluster');
     is($manifest->{database}{state}, 'missing', 'a node without a database says so');
     rename("$DATABASE.away", $DATABASE);
+    write_text("$DATABASE-wal", "wal-0", 0600);
+};
+
+subtest 'a log that starts again while it is read' => sub {
+    my $pid = database_changing(['old log'], ['new log'], ['new log'], ['new log']);
+    my ($manifest, $members) = collect('cluster');
+    end_writer($pid);
+    is($manifest->{database}{state}, 'stable', 'stable once the header of the log stays');
+    is($manifest->{database}{reads}, 4, 'in two tries, although config.db never changed');
+    is($members->{'cluster/raw/config.db-wal'}{content}, 'new log', 'with the log that started again');
+    unlink("$DATABASE-wal");
     write_text("$DATABASE-wal", "wal-0", 0600);
 };
 
