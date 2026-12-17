@@ -19,6 +19,8 @@
 #   package-status VERSION   whether the installed package is VERSION or newer, once PVE's daemons have loaded it
 #   install-package          installs the abr-pve-backup package that comes on standard input, and answers once
 #                            PVE's daemons have loaded it
+#   remove-package           removes the package that a setup which failed has installed, with the dependencies only
+#                            it needed, while the cluster has no storage of type abr
 #   put-run NAME             writes a run file from standard input to /run/abr
 #   get-result NAME          prints a result file of /run/abr
 #   remove-run BASE          removes the run, result, log and stop files of one run
@@ -74,6 +76,7 @@ my $PROC = "$ROOT/proc";
 my $QEMU_CONFIGS = "$ROOT/etc/pve/qemu-server";
 my $HELPER = "$ROOT/etc/pve/priv/abr-node-helper";
 my $AUTHORIZED_KEYS = "$ROOT/etc/pve/priv/authorized_keys";
+my $STORAGE_CONFIG = "$ROOT/etc/pve/storage.cfg";
 my $PACKAGE = 'abr-pve-backup';
 my $TASK_USER = 'abr@pve';
 my $KEY_MARK = 'altastor-inventory';
@@ -801,6 +804,48 @@ sub install_package {
     answer({ installed => $installed, @old ? (old_workers => \@old) : () });
 }
 
+# The packages apt would remove as no longer needed, from its simulation of autoremove.
+sub unneeded_packages {
+    my $text = output_of('apt-get', '-s', '-q', 'autoremove')
+        // fail('apt-get could not tell which packages are no longer needed');
+    return map { m/^Remv ([a-z0-9][a-z0-9+.-]*(?::[a-z0-9]+)?) / ? $1 : () } split(/\n/, $text);
+}
+
+# Whether dpkg has the package on the node, also one an install left half done; a package removed without its
+# configuration files counts as gone.
+sub package_present {
+    my $status = output_of('dpkg-query', '-W', '-f', '${Status}', $PACKAGE) // return 0;
+    my ($state) = $status =~ m/^\S+ \S+ ([a-z-]+)/ or return 0;
+    return $state ne 'not-installed' && $state ne 'config-files';
+}
+
+# Takes back the package that a setup which failed has installed: purges it, then removes the dependencies apt brought
+# in for it alone, which its removal leaves unneeded. Packages that were unneeded before stay, as old kernels may be.
+# Refused while the cluster's configuration has a storage of type "abr", which PVE on a node without the package
+# warns about on every command. apt waits at most a minute for dpkg's lock, so that the failed setup ends soon.
+sub remove_package {
+    if (!package_present()) {
+        return answer({ removed => JSON::PP::false, dependencies => [] });
+    }
+    my $config = read_file($STORAGE_CONFIG) // '';
+    refuse("the cluster has a storage of type abr in /etc/pve/storage.cfg, which needs $PACKAGE on every node")
+        if $config =~ m/^abr:\s*\S/m;
+
+    my %before = map { $_ => 1 } unneeded_packages();
+    note('info', "removing $PACKAGE");
+    local $ENV{DEBIAN_FRONTEND} = 'noninteractive';
+    my @apt = ('apt-get', '-y', '-q', '-o', 'DPkg::Lock::Timeout=60');
+    my $code = run_quietly(@apt, 'purge', $PACKAGE);
+    fail("apt-get could not remove $PACKAGE (exit code $code)") if $code != 0;
+    my @dependencies = grep { !$before{$_} } unneeded_packages();
+    if (@dependencies) {
+        note('info', "removing what only $PACKAGE needed: @dependencies");
+        $code = run_quietly(@apt, 'remove', @dependencies);
+        fail("apt-get could not remove @dependencies, which only $PACKAGE needed (exit code $code)") if $code != 0;
+    }
+    answer({ removed => JSON::PP::true, dependencies => \@dependencies });
+}
+
 # ---- the node and the cluster ---------------------------------------------------------------------------------------
 
 sub nbd_devices {
@@ -914,6 +959,7 @@ my %commands = (
     },
     'package-status' => \&package_status,
     'install-package' => \&install_package,
+    'remove-package' => \&remove_package,
     'put-run' => \&put_run,
     'get-result' => \&get_result,
     'remove-run' => \&remove_run,
