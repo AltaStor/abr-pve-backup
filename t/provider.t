@@ -39,6 +39,10 @@ $PVE::BackupProvider::Plugin::Abr::RunFile::OWNER_UID = $<;
 my $USER = 'abr@pve!abr-core';
 my $KEY = 'the-encryption-key';
 
+# The repository of the runs and their secrets, which a test of another repository changes for itself.
+our $REPOSITORY = { mode => 'file', folder => "$dir/repo" };
+our $SECRETS = { key => $KEY };
+
 sub task {
     my ($type, $id) = @_;
     return "task UPID:node1:0014A3F2:04B3AF5C:6AFF3AAC:$type:$id:$USER:";
@@ -73,10 +77,10 @@ sub backup_run {
     write_json("$RUN/backup-9002.json", {
         format => 'abr-pve-run', version => 1, kind => 'backup', run_id => 'run-1', created => '2026-11-19T10:00:00Z',
         expires => expires(), task_user => $USER, storage => 'abr', vmid => 9002,
-        repository => { mode => 'file', folder => "$dir/repo" },
+        repository => $REPOSITORY,
         options => { compression => 3, parallel_disks => 2 },
         disks => \%disks,
-        secrets => { key => $KEY },
+        secrets => $SECRETS,
     });
 }
 
@@ -331,9 +335,9 @@ sub restore_run {
         format => 'abr-pve-run', version => 1, kind => 'restore', run_id => 'run-2', created => '2026-11-19T10:00:00Z',
         expires => expires(), task_user => $USER, storage => 'abr', archive => 'backup/9002/qemu-1795467995',
         target_vmid => 9010, guest_config => "bios: ovmf\nscsi0: x\n", firewall_config => undef,
-        repository => { mode => 'file', folder => "$dir/repo" },
+        repository => $REPOSITORY,
         disks => \%disks,
-        secrets => { key => $KEY },
+        secrets => $SECRETS,
     });
 }
 
@@ -398,6 +402,36 @@ subtest 'a restore of two disks' => sub {
     $result = read_json("$RUN/restore-9002-1795467995.result.json");
     is($result->{status}, 'ok', 'the result file says ok');
     ok(!-e "$RUN/restore-9002-1795467995.json", 'the restore file is gone');
+};
+
+subtest 'an S3 repository, whose keys are on no command line' => sub {
+    local $REPOSITORY = { mode => 's3', folder => 'abr-backups', path => 'pve/9002',
+                          s3 => { endpoint => 'http://s3.example.com:9000', access_key => 'ACCESS' } };
+    local $SECRETS = { key => $KEY, secret_key => 'the-secret' };
+    {
+        local $0 = task('vzdump', 9002);
+        backup_run('drive-scsi0' => { name => 'vm9002-s3', bitmap => 'new' });
+        $provider->backup_init(9002, 'qemu', 1795467995);
+        $provider->backup_vm_query_incremental(9002, { 'drive-scsi0' => $sizes{'drive-scsi0'} });
+        $provider->backup_vm(9002, "bios: ovmf\n", { 'drive-scsi0' => $volumes{'drive-scsi0'} }, {});
+        $provider->backup_cleanup(9002, 'qemu', 1, {});
+    }
+    my $line = join(' ', @{ read_lines("$dir/args-vm9002-s3") });
+    like($line, qr/--mode s3 --folder abr-backups --path pve\/9002 /, 'a backup into the bucket');
+    unlike($line, qr/\Q$KEY\E|the-secret|ACCESS/, 'none of its keys on the command line');
+    is_deeply(read_lines("$dir/keys-vm9002-s3"), ['key', 'access-key', 'secret-key'], 'but on standard input');
+
+    local $0 = task('qmrestore', 9010);
+    restore_run('drive-scsi0' => { size => 5368709120, chain => ['vm9002-s3'] });
+    $provider->restore_vm_volume_init($volname, 'drive-scsi0', {});
+    my $args = read_lines("$dir/nbdkit-args-vm9002-s3");
+    my @read = splice(@$args, -3);
+    like(join(' ', @$args), qr/mode=s3 .*access-key=-[0-9]+ secret-key=-[0-9]+ /, 'a restore with its keys on pipes');
+    unlike(join(' ', @$args), qr/\Q$KEY\E|the-secret|ACCESS/, 'and none of them on the command line');
+    is_deeply(\@read, ['read access-key: ACCESS', 'read secret-key: the-secret', "read key: $KEY"],
+              'nbdkit read each from its own');
+    $provider->restore_vm_volume_cleanup($volname, 'drive-scsi0', {});
+    $provider->restore_vm_cleanup($volname);
 };
 
 subtest 'a chain that does not open' => sub {

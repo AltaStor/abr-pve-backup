@@ -345,7 +345,7 @@ sub backup_vm {
     $result->{firewall_config} = $info->{'firewall-config'};
     write_result($state->{result_file}, $result);
 
-    my $keys = tool_keys($run->{secrets});
+    my $keys = tool_keys($run->{repository}, $run->{secrets});
     my $smb = $run->{repository}->{smb};
     make_path($PVE::BackupProvider::Plugin::Abr::Command::MOUNT_POINT) if $smb;
 
@@ -583,11 +583,12 @@ sub serve_disk {
 
     my (@pipes, %fds);
     my $secrets = $run->{secrets};
-    for my $secret (['key', 'key_fd'], $repository->{s3} ? (['secret_key', 'secret_fd']) : ()) {
-        next if !defined($secrets->{ $secret->[0] });
-        my ($reader, $fd) = secret_pipe($secrets->{ $secret->[0] });
+    my %keys = (key_fd => $secrets->{key});
+    @keys{qw(access_fd secret_fd)} = ($repository->{s3}->{access_key}, $secrets->{secret_key}) if $repository->{s3};
+    for my $name (grep { defined($keys{$_}) } sort keys %keys) {
+        my ($reader, $fd) = secret_pipe($keys{$name});
         push @pipes, $reader;
-        $fds{ $secret->[1] } = $fd;
+        $fds{$name} = $fd;
     }
     my $cmd = nbdkit_command($run, socket => "$base.sock", pidfile => "$base.pid", chain => $source->{chain}, %fds);
     my $env = {};

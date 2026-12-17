@@ -168,8 +168,10 @@ How abr-core reads it:
   A run file that carries `secrets` itself, as hand tests write it, is read as it is, and `{}` means the run has none.
 - Secrets appear only under `secrets`. The provider never copies them into the result file, the task log, a command
   line or its own logs.
-- `key` and `secret_key` reach `abr-nbd-tool` through `--stdin-keys` as `key=` and `secret-key=` lines. The nbdkit
-  plugin reads each from a pipe of its own, as `key=-<fd>` and `secret-key=-<fd>`; nbdkit drops a trailing newline.
+- `key` and `secret_key`, and the S3 `access_key` of the repository, reach `abr-nbd-tool` through `--stdin-keys` as
+  `key=`, `secret-key=` and `access-key=` lines. The nbdkit plugin reads each from a pipe of its own, as `key=-<fd>`,
+  `secret-key=-<fd>` and `access-key=-<fd>`; nbdkit drops a trailing newline. The access key is no secret and stays in
+  the run file, but any local user could read it on a command line.
 - `smb_password` reaches `mount.cifs` through a pipe named by `PASSWD_FD`, written without a trailing newline.
   mount.cifs 7.4 reads to the end of the pipe and keeps a newline as part of the password.
 

@@ -38,7 +38,7 @@ sub check_repository {
     # A folder of the node itself has nothing to reach, and a backup creates it when it is missing.
     return undef if !$repository->{s3} && !$repository->{smb};
 
-    my $keys = $repository->{s3} ? tool_keys({ secret_key => $secrets->{secret_key} }) : undef;
+    my $keys = $repository->{s3} ? tool_keys($repository, { secret_key => $secrets->{secret_key} }) : undef;
     my $cmd = check_command($repository, keys => defined($keys));
     my $job = {
         label => 'check',

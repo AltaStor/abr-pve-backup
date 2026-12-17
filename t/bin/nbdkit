@@ -3,8 +3,8 @@
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
 # Test stand-in for nbdkit with nbdkit-abr-plugin: prints the versions, or listens on the socket of -U, writes the
-# pidfile of -P and waits to be stopped. It records its arguments, and whether it read the key of key=-FD, in
-# $ABR_TEST_DIR. A chain with a backup named nosuch fails as a missing backup does, before the pidfile; one named
+# pidfile of -P and waits to be stopped. It records its arguments, and what it read from the descriptors of
+# access-key=-FD, secret-key=-FD and key=-FD, in $ABR_TEST_DIR. A chain with a backup named nosuch fails as a missing backup does, before the pidfile; one named
 # badkey fails after it, as a chain on S3 does, which opens only then. One named stuck ignores SIGTERM, as nbdkit does
 # while a read waits for a repository that does not answer.
 use strict;
@@ -16,14 +16,15 @@ my %opt;
 for (my $i = 0; $i < @ARGV; $i++) {
     $opt{socket} = $ARGV[++$i] if $ARGV[$i] eq '-U';
     $opt{pidfile} = $ARGV[++$i] if $ARGV[$i] eq '-P';
-    $opt{$1} = $2 if $ARGV[$i] =~ m/^(chain|key|secret-key)=(.*)$/;
+    $opt{$1} = $2 if $ARGV[$i] =~ m/^(chain|key|access-key|secret-key)=(.*)$/;
 }
 open(my $args, '>', "$ENV{ABR_TEST_DIR}/nbdkit-args-$opt{chain}") or die;
 print {$args} map { "$_\n" } @ARGV;
-if (($opt{key} // '') =~ m/^-([0-9]+)$/) {
-    open(my $fh, '<&=', $1) or die "nbdkit: error: cannot read key: $!\n";
+for my $name (qw(access-key secret-key key)) {
+    my ($fd) = ($opt{$name} // '') =~ m/^-([0-9]+)$/ or next;
+    open(my $fh, '<&=', $fd) or die "nbdkit: error: cannot read $name: $!\n";
     my $key = <$fh>;
-    print {$args} "read key: $key\n";
+    print {$args} "read $name: $key\n";
 }
 close($args);
 if ($opt{chain} =~ m/\bnosuch\b/) {

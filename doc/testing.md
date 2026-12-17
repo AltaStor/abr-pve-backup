@@ -28,7 +28,7 @@ only. Stand-ins for PVE's modules live in `t/lib`, and stand-ins for `abr-nbd-to
 | Test | What it covers |
 | --- | --- |
 | `run_file.t` | Run and result files: every check of the schema, expiry, owner and mode, the examples in `formats/` |
-| `command.t` | The command lines of `abr-nbd-tool`, nbdkit and the SMB mount wrapper; no secret on any of them |
+| `command.t` | The command lines of `abr-nbd-tool`, nbdkit and the SMB mount wrapper; neither a secret nor the S3 access key on any of them |
 | `process.t` | Secrets on pipes, several tools at once, a failed tool stopping the others, a stopped task |
 | `nbd_device.t` | Choosing a free kernel NBD device under a lock, the next one when another user takes it, and the device's record |
 | `provider.t` | Backups and restores in the order vzdump and qmrestore call the provider, with failures and refusals |

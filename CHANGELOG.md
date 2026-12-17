@@ -71,6 +71,14 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- The S3 access key of a repository is no longer on the command line of the
+  node's `abr-nbd-tool`, in a backup or in the check of the repository, nor on
+  that of nbdkit in a restore, where every local user could read it with `ps`
+  and it went into process listings, monitoring snapshots and crash reports.
+  The tool gets it on standard input as `access-key=`, beside the secret key,
+  and nbdkit from a pipe as `access-key=-<fd>`, as it gets the secret key.
+  The package's `abr-nbd-tool` and `nbdkit-abr-plugin` take the access key
+  that way, and the provider and the helper's `check-repository` use it.
 - A first setup of a cluster that fails no longer leaves the package on the
   nodes it was installed on. abr-node-helper's new `remove-package`, which
   abr-core asks for on those nodes, purges the package and the dependencies

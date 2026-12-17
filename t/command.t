@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
-# Command lines: abr-nbd-tool for a backup and nbdkit for a restore take every setting of the run file, and no secret
-# ever appears on them; an SMB repository runs them through the mount wrapper. The check of a repository opens it with
-# the same settings, and a failure says why in the same words for both.
+# Command lines: abr-nbd-tool for a backup and nbdkit for a restore take every setting of the run file, and neither a
+# secret nor the S3 access key ever appears on them; an SMB repository runs them through the mount wrapper. The check of
+# a repository opens it with the same settings, and a failure says why in the same words for both.
 
 use strict;
 use warnings;
@@ -38,8 +38,11 @@ my $smb = {
 sub line { return join(' ', @{ $_[0] }) }
 
 subtest 'keys for abr-nbd-tool' => sub {
-    is(tool_keys({ key => 'k', secret_key => 's' }), "key=k\nsecret-key=s\n\n", 'both, ended by a blank line');
-    is(tool_keys({ smb_password => 'p' }), undef, 'nothing for the tool');
+    is(tool_keys($s3->{repository}, $s3->{secrets}), "key=the-key\naccess-key=ACCESS\nsecret-key=the-secret\n\n",
+       'S3: the encryption key and the credentials, ended by a blank line');
+    is(tool_keys($smb->{repository}, { key => 'k', %{ $smb->{secrets} } }), "key=k\n\n",
+       'SMB: the encryption key, without the password of the share');
+    is(tool_keys($smb->{repository}, $smb->{secrets}), undef, 'SMB without encryption: nothing for the tool');
 };
 
 subtest 'an incremental to S3 with immutability' => sub {
@@ -52,10 +55,10 @@ subtest 'an incremental to S3 with immutability' => sub {
         '--mode', 's3', '--folder', 'abr-backups', '--path', 'pve/9002', '--create-folder', '--name', 'vm9002-scsi0',
         '-c', 5, '--type', 'incremental', '--change-id', 'snapshot-access:abr',
         '--immutable', 'governance', '--retention', 30,
-        '--endpoint', 'https://s3.example.com:9000', '--region', 'us-east-1', '--access-key', 'ACCESS',
-        '--path-style', '--no-verify-tls', '--bwlimit', 100,
+        '--endpoint', 'https://s3.example.com:9000', '--region', 'us-east-1', '--path-style', '--no-verify-tls',
+        '--bwlimit', 100,
     ], 'every setting');
-    unlike(line($cmd), qr/the-key|the-secret/, 'no secret on it');
+    unlike(line($cmd), qr/the-key|the-secret|ACCESS/, 'no key on it');
 };
 
 subtest 'a full to an SMB share' => sub {
@@ -83,9 +86,8 @@ subtest 'a full to an SMB share' => sub {
 subtest 'the check of a repository' => sub {
     is_deeply(check_command($s3->{repository}, keys => 1), [
         '/usr/lib/abr/abr-nbd-tool', 'info', '--json', '--stdin-keys', '--mode', 's3', '--folder', 'abr-backups',
-        '--endpoint', 'https://s3.example.com:9000', '--region', 'us-east-1', '--access-key', 'ACCESS',
-        '--path-style', '--no-verify-tls',
-    ], 'S3: the bucket with the settings of a backup, and no path');
+        '--endpoint', 'https://s3.example.com:9000', '--region', 'us-east-1', '--path-style', '--no-verify-tls',
+    ], 'S3: the bucket with the settings of a backup, and neither a path nor a key');
     is(line(check_command($smb->{repository})),
        '/usr/lib/abr/abr-nbd-tool info --json --mode file --folder /run/abr/mnt',
        'SMB: the top folder of the share, since the folders of the run may not exist yet');
@@ -120,13 +122,13 @@ subtest 'why a tool failed' => sub {
 
 subtest 'nbdkit for a restore' => sub {
     my $cmd = nbdkit_command($s3, socket => '/run/abr/r.sock', pidfile => '/run/abr/r.pid',
-                             chain => ['full', 'inc1', 'inc2'], key_fd => 5, secret_fd => 6);
+                             chain => ['full', 'inc1', 'inc2'], key_fd => 5, access_fd => 6, secret_fd => 7);
     is_deeply($cmd, [
         'nbdkit', '-f', '-r', '-U', '/run/abr/r.sock', '-P', '/run/abr/r.pid', '--exit-with-parent',
         '/usr/lib/abr/nbdkit-abr-plugin.so', 'folder=abr-backups', 'path=pve/9002', 'chain=full,inc1,inc2', 'key=-5',
-        'mode=s3', 'endpoint=https://s3.example.com:9000', 'region=us-east-1', 'access-key=ACCESS',
-        'secret-key=-6', 'path-style=true', 'verify-tls=false',
-    ], 'S3, with both keys from descriptors');
+        'mode=s3', 'endpoint=https://s3.example.com:9000', 'region=us-east-1', 'access-key=-6',
+        'secret-key=-7', 'path-style=true', 'verify-tls=false',
+    ], 'S3, with every key from a descriptor');
 
     my $tuned = { %$s3, repository => { %{ $s3->{repository} },
                                         s3 => { %{ $s3->{repository}->{s3} }, read_threads => 8, read_ahead => 16 } } };

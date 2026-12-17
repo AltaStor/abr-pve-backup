@@ -3,7 +3,7 @@
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 #
 # The check of a repository, with stand-ins for abr-nbd-tool, unshare and mount: it opens an S3 bucket with the run's
-# secret key, mounts an SMB share read-only with the run's password and opens its top folder, and says why when the
+# credentials, mounts an SMB share read-only with the run's password and opens its top folder, and says why when the
 # node cannot reach either, in the words of a backup that failed the same way.
 
 use strict;
@@ -73,9 +73,10 @@ subtest 'an S3 bucket the node reaches' => sub {
     is(check_repository($s3, $secrets), undef, 'is reachable');
     my $args = join(' ', @{ read_lines("$dir/args-info") });
     is($args, 'info --json --stdin-keys --mode s3 --folder abr-backups --endpoint http://s3.example.com:9000 '
-        . '--access-key ACCESS --path-style', 'abr-nbd-tool opens the bucket with the run\'s settings');
-    is_deeply(read_lines("$dir/keys-info"), ['secret-key'], 'and reads the secret key alone on standard input');
-    unlike($args, qr/the-/, 'no secret on its command line');
+        . '--path-style', 'abr-nbd-tool opens the bucket with the run\'s settings');
+    is_deeply(read_lines("$dir/keys-info"), ['access-key', 'secret-key'],
+              'and reads the S3 credentials alone on standard input');
+    unlike($args, qr/the-|ACCESS/, 'no key on its command line');
 };
 
 subtest 'an S3 bucket the node cannot reach' => sub {

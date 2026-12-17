@@ -8,8 +8,9 @@ package PVE::BackupProvider::Plugin::Abr::Command;
 # mount namespace; and why such a command failed. Every value comes from a run file that RunFile checked, or from PVE
 # through a pattern, so the lines are free of taint.
 #
-# Secrets never appear on a command line. abr-nbd-tool reads its keys on standard input; nbdkit and mount.cifs read
-# theirs from pipes, whose descriptor numbers the caller passes in.
+# Secrets never appear on a command line, and neither does the S3 access key, which every local user could read there.
+# abr-nbd-tool reads its keys on standard input; nbdkit and mount.cifs read theirs from pipes, whose descriptor numbers
+# the caller passes in.
 
 use strict;
 use warnings;
@@ -50,12 +51,15 @@ sub folder {
     return $repository->{folder};
 }
 
-# What abr-nbd-tool reads with --stdin-keys, or undef when there is nothing to read.
+# What abr-nbd-tool reads with --stdin-keys for a repository and the run's secrets, or undef when there is nothing to
+# read.
 sub tool_keys {
-    my ($secrets) = @_;
+    my ($repository, $secrets) = @_;
 
+    my $access_key = $repository->{s3} ? $repository->{s3}->{access_key} : undef;
     my $text = '';
     $text .= "key=$secrets->{key}\n" if defined($secrets->{key});
+    $text .= "access-key=$access_key\n" if defined($access_key);
     $text .= "secret-key=$secrets->{secret_key}\n" if defined($secrets->{secret_key});
     return length($text) ? "$text\n" : undef;
 }
@@ -93,7 +97,7 @@ sub backup_command {
     return \@cmd;
 }
 
-# abr-nbd-tool's options for an S3 repository; none for the others.
+# abr-nbd-tool's options for an S3 repository, without its access key, which tool_keys gives; none for the others.
 sub s3_options {
     my ($s3) = @_;
 
@@ -101,7 +105,6 @@ sub s3_options {
     my @options;
     push @options, '--endpoint', $s3->{endpoint} if defined($s3->{endpoint});
     push @options, '--region', $s3->{region} if defined($s3->{region});
-    push @options, '--access-key', $s3->{access_key} if defined($s3->{access_key});
     push @options, '--path-style' if $s3->{path_style};
     push @options, '--no-verify-tls' if !$s3->{verify_tls};
     return @options;
@@ -110,7 +113,7 @@ sub s3_options {
 #
 # The check of a repository: abr-nbd-tool's info, which opens the repository as a backup opens it and writes nothing.
 # It opens the bucket on S3, and the top folder of the share on SMB, since the folders of a run do not exist before its
-# first backup creates them. keys says whether the secret key comes on standard input.
+# first backup creates them. keys says whether keys come on standard input.
 #
 sub check_command {
     my ($repository, %opts) = @_;
@@ -124,7 +127,7 @@ sub check_command {
 
 #
 # nbdkit serving the chain of one disk, read-only, in the foreground on a Unix socket, and ending with the process
-# that started it. The keys come from the descriptors given; undef where the run file has no such key.
+# that started it. The keys come from the descriptors given; undef where the run has no such key.
 #
 sub nbdkit_command {
     my ($run, %disk) = @_;
@@ -140,7 +143,7 @@ sub nbdkit_command {
         push @cmd, 'mode=s3';
         push @cmd, "endpoint=$s3->{endpoint}" if defined($s3->{endpoint});
         push @cmd, "region=$s3->{region}" if defined($s3->{region});
-        push @cmd, "access-key=$s3->{access_key}" if defined($s3->{access_key});
+        push @cmd, "access-key=-$disk{access_fd}" if defined($disk{access_fd});
         push @cmd, "secret-key=-$disk{secret_fd}" if defined($disk{secret_fd});
         push @cmd, 'path-style=' . ($s3->{path_style} ? 'true' : 'false');
         push @cmd, 'verify-tls=' . ($s3->{verify_tls} ? 'true' : 'false');

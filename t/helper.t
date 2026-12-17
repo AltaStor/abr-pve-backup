@@ -753,7 +753,7 @@ EOF
 
     is_deeply(answer_of(check_request($s3, { secret_key => 'the-secret' }), 'check-repository'),
               { reachable => JSON::PP::true }, 'an S3 bucket the node reaches');
-    is(read_text("$ROOT/tool/keys-info"), "secret-key\n", 'abr-nbd-tool got the secret key');
+    is(read_text("$ROOT/tool/keys-info"), "access-key\nsecret-key\n", 'abr-nbd-tool got the S3 credentials');
 
     my $answer = answer_of(check_request({ %$s3, folder => 'unreachable-bucket' }, { secret_key => 'the-secret' }),
                            'check-repository');
