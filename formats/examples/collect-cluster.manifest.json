@@ -1,0 +1,30 @@
+{
+  "format": "abr-pve-collection",
+  "version": 1,
+  "part": "cluster",
+  "node": "pve1",
+  "helper_version": "1.0.18",
+  "collected_at": "2026-12-15T12:30:00Z",
+  "seconds": 0.8,
+  "complete": true,
+  "quorate": true,
+  "database": {"state": "stable", "reads": 2, "db_bytes": 270336, "wal_bytes": 4452352},
+  "limits": {"file_bytes": 8388608, "part_bytes": 335544320, "seconds": 120},
+  "items": [
+    {"path": "cluster/raw/config.db", "type": "file", "size": 270336,
+     "sha256": "1111111111111111111111111111111111111111111111111111111111111111", "mode": 384, "uid": 0, "gid": 0, "mtime": 1797337800},
+    {"path": "cluster/raw/config.db-wal", "type": "file", "size": 4452352,
+     "sha256": "2222222222222222222222222222222222222222222222222222222222222222", "mode": 384, "uid": 0, "gid": 0, "mtime": 1797337800},
+    {"path": "cluster/pve/storage.cfg", "type": "file", "size": 412,
+     "sha256": "3333333333333333333333333333333333333333333333333333333333333333", "mode": 416, "uid": 0, "gid": 33, "mtime": 1797330000},
+    {"path": "cluster/pve/priv/authorized_keys", "type": "file", "size": 745,
+     "sha256": "4444444444444444444444444444444444444444444444444444444444444444", "mode": 384, "uid": 0, "gid": 33, "mtime": 1797330100},
+    {"path": "cluster/pve/local", "type": "link", "link": "nodes/pve1"},
+    {"path": "cluster/corosync/authkey", "type": "file", "size": 256,
+     "sha256": "5555555555555555555555555555555555555555555555555555555555555555", "mode": 256, "uid": 0, "gid": 0, "mtime": 1797000000},
+    {"path": "cluster/corosync/corosync.conf", "type": "file", "size": 612,
+     "sha256": "6666666666666666666666666666666666666666666666666666666666666666", "mode": 420, "uid": 0, "gid": 0, "mtime": 1797000000}
+  ],
+  "skipped": [],
+  "warnings": []
+}

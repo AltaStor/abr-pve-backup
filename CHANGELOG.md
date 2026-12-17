@@ -6,6 +6,17 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Added
 
+- The node helper's `collect-config cluster` and `collect-config node` stream
+  a node's and its cluster's configuration for abr-core's inventory backups,
+  as `formats/collect-config.md` fixes it, with the collection and report
+  formats, their schemas and examples. The cluster part takes `config.db` and
+  its WAL as plain files, only when two reads of the database are equal and
+  the WAL did not start again meanwhile, never through SQLite, since pmxcfs
+  holds no lock on it; then the files of `/etc/pve` and the corosync key and
+  configuration. The node part takes an allowlist of files, each marked
+  restore or reference, and a report of read-only commands with the local
+  accounts. The helper writes nothing on the node, follows no link, logs no
+  content, and keeps to limits of size and time. Tests in `t/collect.t`.
 - The run and result file formats, version 1, with their JSON schemas and
   examples, in `formats/`. A restore chain may span the folders of several
   sessions, with entries such as `<session>/<name>`.
@@ -52,6 +63,10 @@ All notable changes to `abr-pve-backup` are recorded here.
 - The package's `abr-nbd-tool` reads every backup under a folder in one run,
   with `info --recursive` and `meta_load --recursive`, and tells whether a key
   decrypts a backup, with `info --key`. The provider runs none of these, and
+  its backups and restores work as before.
+- The package's `abr-nbd-tool` takes `--group-write`, which opens a storage
+  folder its group may write into, as abr-core uses for the root of an SMB
+  repository that an admin shares by hand. The provider does not run it, and
   its backups and restores work as before.
 
 ### Fixed

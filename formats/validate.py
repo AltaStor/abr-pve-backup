@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright © 2026 Norvitex OÜ (AltaStor.com)
 
-"""Checks run and result files against the v1 schemas: validate.py FILE...
+"""Checks run, result, collection and report files against the v1 schemas: validate.py FILE...
 
 The schema is picked by the file's "format" field. Exits non-zero when any file fails.
 """
@@ -18,6 +18,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 SCHEMAS = {
     "abr-pve-run": json.loads((HERE / "run.schema.json").read_text()),
     "abr-pve-result": json.loads((HERE / "result.schema.json").read_text()),
+    "abr-pve-collection": json.loads((HERE / "collection.schema.json").read_text()),
+    "abr-pve-report": json.loads((HERE / "report.schema.json").read_text()),
 }
 REGISTRY = Registry().with_resources((schema["$id"], Resource.from_contents(schema)) for schema in SCHEMAS.values())
 

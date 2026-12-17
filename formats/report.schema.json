@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://altastor.com/schemas/abr-pve/report.schema.json",
+  "title": "ABR for Proxmox VE: node report, version 1",
+  "description": "nodes/<name>/report.json in the stream of collect-config node: what a fixed list of read-only commands printed on the node. abr-core builds the restore guide from it, so a command's output is kept as the command wrote it. Strict for writers; readers ignore fields they do not know.",
+  "type": "object",
+  "required": [
+    "format",
+    "version",
+    "node",
+    "collected_at",
+    "commands",
+    "accounts"
+  ],
+  "properties": {
+    "format": {
+      "const": "abr-pve-report"
+    },
+    "version": {
+      "const": 1
+    },
+    "node": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$"
+    },
+    "collected_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "argv",
+          "status",
+          "stdout"
+        ],
+        "properties": {
+          "argv": {
+            "description": "The command as it ran, with no shell. The first element is the program's name, not a path.",
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "status": {
+            "description": "The exit status; null when the program is not installed or was killed at its time limit (see error).",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stdout": {
+            "description": "UTF-8, invalid bytes replaced.",
+            "type": "string"
+          },
+          "stderr": {
+            "description": "Kept only when the status is not 0.",
+            "type": "string"
+          },
+          "error": {
+            "enum": [
+              "not-installed",
+              "timeout"
+            ]
+          },
+          "truncated": {
+            "description": "True when stdout was cut at the limit.",
+            "type": "boolean"
+          },
+          "seconds": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "accounts": {
+      "description": "The local accounts of /etc/passwd; no password, no other field.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "uid",
+          "gid",
+          "home",
+          "shell"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "uid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "home": {
+            "type": "string"
+          },
+          "shell": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

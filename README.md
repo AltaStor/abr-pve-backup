@@ -130,6 +130,7 @@ later, so the key can install the package there. The package carries the copy ab
 | `remove-token INVENTORY` | Removes the inventory's token `abr@pve!altastor-<id>` with `pveum` |
 | `remove-key INVENTORY` | Removes the line marked `altastor-inventory:<id>` from the shared `authorized_keys` |
 | `update-helper` | Replaces the helper with the script on standard input, which must compile and answer `version` first; the old one stays as `abr-node-helper.previous` |
+| `collect-config PART` | Streams the configuration of the cluster (`cluster`) or of this node (`node`) as a tar that ends with its manifest, for an inventory backup, see below |
 
 Names are run names (`backup-<vmid>`, `restore-<vmid>-<ctime>`) and inventory IDs, checked by pattern; input on
 standard input has a size limit; anything else is refused with exit code 2. The helper runs in taint mode with a fixed
@@ -233,6 +234,17 @@ therefore rewrites PVE's earlier default, `["r|/dev/zd.*|","r|/dev/rbd.*|"]`, to
 `"r|/dev/nbd.*|"` added, as pve-manager updates its own filter: the old line stays commented out, the old file is kept
 as `lvm.conf.abr-pve-backup`, and an `lvm.conf` that does not validate afterwards is put back. A filter that already
 rejects NBD devices stays as it is, and so does any other filter, with a warning that names the entry to add.
+
+**The configuration for an inventory backup.** `collect-config cluster` and `collect-config node` stream a tar of
+regular files and links that ends with `manifest.json`, as [formats/collect-config.md](formats/collect-config.md)
+fixes it; abr-core checks the stream, builds the backup and encrypts it. The cluster part holds `config.db` and its
+WAL, read as plain files in the order database, WAL, database and taken only when the two reads of the database are
+equal and the WAL did not start again meanwhile (ten tries), the files of `/etc/pve` and the corosync key and
+configuration. The node part holds the files of a fixed allowlist, each marked `restore` or `reference`, and a
+report of what read-only commands such as `pveversion -v`, `lsblk -J -O` and `zpool status` print, with the local
+accounts. The helper only reads: it writes no file, not even a temporary one, opens no database through SQLite,
+follows no link and logs no content. A part has limits of size and time, and a file over the limit is listed rather
+than cut.
 
 **Updates.** abr-core compares the helper in its package with the one in `/etc/pve` before each run and runs
 `update-helper` with a newer one. A command that is running keeps its code, since Perl compiles the script when it
