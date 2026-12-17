@@ -99,7 +99,8 @@ its SSH key, and the run's task starts with the inventory's API token. A test ca
    as the run file has it; it answers `{"reachable": true}`, or `false` with the `reason`, and then the run goes no
    further;
 3. `hand-secrets backup-<vmid>`, with the secrets as one JSON line on standard input, `{"key": ..., "smb_password":
-   ...}`; it answers `{"state":"ready"}` and stays as long as its SSH channel is open;
+   ...}`; it answers `{"state":"ready"}`, and the secrets stay on offer until the task takes them, also when the SSH
+   channel closes while the task runs;
 4. `POST /nodes/<node>/vzdump` with the token whose user the run file names in `task_user`; the helper says
    `{"state":"handed"}` once the task took the secrets;
 5. when the task has ended, `get-result backup-<vmid>.result.json` and `remove-run backup-<vmid>`.

@@ -655,13 +655,87 @@ subtest 'a restore\'s secrets go to the task of its target VM' => sub {
     is($? >> 8, 0, 'handed');
 };
 
-subtest 'secrets go away with abr-core' => sub {
+# The run's task as the helper finds it in /proc, or no longer.
+sub run_task {
+    my ($runs) = @_;
+
+    my $name = "$ROOT/proc/1352690/cmdline";
+    return write_text($name, upid_name($NODE, 'vzdump', 9002, $USER) . "\0") if $runs;
+    unlink($name);
+}
+
+# Waits for a helper to end, at most 10 seconds; returns its exit code, or undef when it still runs.
+sub exit_code {
+    my ($pid) = @_;
+
+    for (1 .. 100) {
+        return $? >> 8 if waitpid($pid, POSIX::WNOHANG()) == $pid;
+        Time::HiRes::sleep(0.1);
+    }
+    kill('KILL', $pid);
+    waitpid($pid, 0);
+    return undef;
+}
+
+my $SOCKET = "$ROOT/run/abr/backup-9002.secrets";
+
+subtest 'the run\'s task gets its secrets also while abr-core is gone' => sub {
+    my ($pid, $in, $out) = start_hand_off();
+    run_task(1);
+    # A backup server that stops closes its end of both.
+    close($in);
+    close($out);
+    sleep(4);
+    ok(-S $SOCKET, 'the offer stands while the task waits for the node\'s lock');
+    is(ask(upid_name($NODE, 'vzdump', 9003, $USER), $RUN_ID), '', 'for no other task');
+    my $reply = eval { decode_json(ask(upid_name($NODE, 'vzdump', 9002, $USER), $RUN_ID)) } // {};
+    is_deeply($reply, { run_id => $RUN_ID, secrets => $SECRETS }, 'and the task gets the secrets');
+    ok(defined(exit_code($pid)), 'the helper ends');
+    ok(!-e $SOCKET, 'taking the socket with it');
+    run_task(0);
+};
+
+subtest 'without abr-core, the secrets go away with the task' => sub {
+    my ($pid, $in, $out) = start_hand_off();
+    run_task(1);
+    close($in);
+    sleep(4);
+    ok(-S $SOCKET, 'kept for the task');
+    run_task(0);
+    is_deeply(decode_json(<$out> // '{}'), { state => 'gone' }, 'gone once the task has ended');
+    is(exit_code($pid), 3, 'with exit code 3');
+    ok(!-e $SOCKET, 'and no socket left');
+};
+
+subtest 'without abr-core and a task, the secrets go away' => sub {
     my ($pid, $in, $out) = start_hand_off();
     close($in);
-    is_deeply(decode_json(<$out> // '{}'), { state => 'gone' }, 'gone when abr-core closes its end');
-    waitpid($pid, 0);
-    is($? >> 8, 3, 'with exit code 3');
-    ok(!-e "$ROOT/run/abr/backup-9002.secrets", 'and no socket left');
+    is_deeply(decode_json(<$out> // '{}'), { state => 'gone' }, 'gone when no task starts');
+    is(exit_code($pid), 3, 'with exit code 3');
+    ok(!-e $SOCKET, 'and no socket left');
+};
+
+subtest 'the secrets go away with the run file' => sub {
+    my ($pid, $in, $out) = start_hand_off();
+    run_task(1);
+    is((helper(undef, 'remove-run', 'backup-9002'))[0], 0, 'abr-core removes the run');
+    is_deeply(decode_json(<$out> // '{}'), { state => 'gone' }, 'gone, whether or not a task still runs');
+    is(exit_code($pid), 3, 'with exit code 3');
+    ok(!-e $SOCKET, 'and no socket left');
+    run_task(0);
+};
+
+subtest 'a new offer takes the place of an earlier one' => sub {
+    my ($first, $first_in, $first_out) = start_hand_off();
+    run_task(1);
+    my ($second, $second_in, $second_out) = start_hand_off();
+    is_deeply(decode_json(<$first_out> // '{}'), { state => 'gone' }, 'the earlier one ends');
+    is(exit_code($first), 3, 'with exit code 3');
+    ok(-S $SOCKET, 'and leaves the socket of the new one');
+    my $reply = eval { decode_json(ask(upid_name($NODE, 'vzdump', 9002, $USER), $RUN_ID)) } // {};
+    is_deeply($reply, { run_id => $RUN_ID, secrets => $SECRETS }, 'which the task takes the secrets from');
+    is(exit_code($second), 0, 'handed');
+    run_task(0);
 };
 
 subtest 'the provider takes the secrets of a run file that leaves them out' => sub {

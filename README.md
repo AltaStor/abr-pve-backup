@@ -157,10 +157,13 @@ The provider connects from the task, writes the run's ID and a newline, and read
 the peer's credentials (`SO_PEERCRED`), that it runs as root, and that its process name is the UPID of a task on this
 node of the run's type (`vzdump` or `qmrestore`), VM (`vmid`, or `target_vmid` for a restore) and `task_user`, and that
 it asks for the run's ID. Anyone else gets nothing and the offer stands. After the hand-off the helper says
-`{"state":"handed"}` and ends; it ends with `gone` when abr-core closes the channel and with `expired` at the run
-file's `expires`, removing the socket either way. The task keeps the secrets in memory for as long as it runs, because
-a restore reads its restore file in two provider objects: qemu-server makes one to check the guest config and another
-to restore the disks.
+`{"state":"handed"}` and ends; it ends with `expired` at the run file's `expires`, an hour after the start at the
+latest, and with `gone` when the run file is removed or a new offer for the run takes its place. It removes its socket
+in each case. The task runs in PVE without abr-core and may wait for vzdump's lock while abr-core restarts, so the
+helper keeps the secrets when the channel closes, but from then on only for as long as the run's task runs on the node:
+it looks every 5 s and ends with `gone` once the task has ended, or when none has started within 15 s. The task keeps
+the secrets in memory for as long as it runs, because a restore reads its restore file in two provider objects:
+qemu-server makes one to check the guest config and another to restore the disks.
 
 **The repository of a run.** Before it changes anything for a run, abr-core runs `check-repository` with one JSON
 line on standard input, `{"repository": ..., "secrets": ...}`: the repository as the run file names it, which passes

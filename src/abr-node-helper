@@ -96,6 +96,11 @@ my $MAX_HELPER = 1 << 20;
 # The longest a hand-off waits for its task, whatever the run file's expiry says.
 my $MAX_HAND_OFF = 3600;
 
+# How often an offer of secrets is checked for being of use still, and how long its task may take to show up once the
+# connection to abr-core is lost, which may have stopped while PVE was starting the task. Tests wait less.
+my $OFFER_CHECK = $ROOT ? 1 : 5;
+my $TASK_START_WAIT = $ROOT ? 2 : 15;
+
 # How long a detached NBD device may take to go: the kernel removes it once the last process that holds it open, such
 # as the qemu-img of a killed restore, has closed it. Tests under a scratch root wait less.
 my $DETACH_WAIT = $ROOT ? 1 : 20;
@@ -595,9 +600,34 @@ sub checked_secrets {
     return $secrets;
 }
 
+# A socket file's device and inode, which tell it from a later one of the same name.
+sub file_identity {
+    my ($path) = @_;
+
+    my @stat = lstat($path) or return '';
+    return "$stat[0]:$stat[1]";
+}
+
+# Why nobody can take an offer of secrets any more, or undef while its task still may. The task runs in PVE without
+# abr-core and may wait for vzdump's lock while abr-core restarts, so losing abr-core alone does not end the offer. From
+# then on it stands only for as long as the task runs, which keeps the same secrets in memory once it has them.
+sub offer_ended {
+    my ($base, $task, $socket, $lost) = @_;
+
+    return 'another offer took its place' if file_identity("$RUN_DIR/$base.secrets") ne $socket;
+    my $run = eval { JSON::PP->new->utf8->decode(read_file("$RUN_DIR/$base.json") // '') };
+    return 'its run file is gone' if ref($run) ne 'HASH' || ($run->{run_id} // '') ne $task->{run_id};
+    return undef if !defined($lost) || time() - $lost < $TASK_START_WAIT;
+    for my $upid (vm_tasks($task->{vmid})) {
+        my ($type, $user) = (split(/:/, $upid))[5, 7];
+        return undef if $type eq $task->{type} && $user eq $task->{user};
+    }
+    return 'abr-core is gone and the task does not run';
+}
+
 # Keeps the secrets for one run and hands them to its task. They come on standard input as one JSON object; the
 # helper says {"state":"ready"} when the socket is there, and {"state":"handed"} once the task has taken them. It ends
-# when the task took them, when abr-core closes standard input, or when the run file expires.
+# when the task took them, when nobody can take them any more, or when the run file expires.
 sub hand_secrets {
     my ($name) = @_;
 
@@ -618,7 +648,10 @@ sub hand_secrets {
         umask($umask);
         $socket;
     } or fail("listening on $path: $!");
+    my $identity = file_identity($path);
     $| = 1;
+    # Once abr-core is gone, nobody reads the answers, and the offer goes on without them.
+    local $SIG{PIPE} = 'IGNORE';
     answer({ state => 'ready' });
     note('info', "keeping the secrets of $base for task $task->{type}:$task->{vmid} of $task->{user}");
 
@@ -626,16 +659,23 @@ sub hand_secrets {
     $deadline = $task->{expires} if $task->{expires} < $deadline;
     my $select = IO::Select->new($listener, \*STDIN);
     my $outcome = 'expired';
+    my $lost;
     while ((my $left = $deadline - time()) > 0) {
-        my @ready = $select->can_read($left) or next;
+        my @ready = $select->can_read($left < $OFFER_CHECK ? $left : $OFFER_CHECK);
         if (grep { $_ == \*STDIN } @ready) {
             my $got = sysread(STDIN, my $chunk, 4096);
             if (!$got) {
-                $outcome = 'gone';
-                last;
+                $lost = time();
+                $select->remove(\*STDIN);
+                note('info', "the connection that offered the secrets of $base has ended; keeping them for its task");
             }
         }
-        next if !grep { $_ == $listener } @ready;
+        if (!grep { $_ == $listener } @ready) {
+            my $why = offer_ended($base, $task, $identity, $lost) // next;
+            note('info', "withdrawing the secrets of $base: $why");
+            $outcome = 'gone';
+            last;
+        }
         my $client = $listener->accept() or next;
         if (my $problem = peer_problem($client, $task)) {
             note('warning', "refused the secrets of $base to $problem");
@@ -659,7 +699,7 @@ sub hand_secrets {
         $outcome = 'handed';
         last;
     }
-    unlink($path);
+    unlink($path) if file_identity($path) eq $identity;
     undef $reply;
     note('info', "secrets of $base: $outcome");
     answer({ state => $outcome });

@@ -163,8 +163,9 @@ How abr-core reads it:
 
 - abr-core leaves `secrets` out of the run file. The node helper keeps them in memory and offers them on the socket
   `/run/abr/<name>.secrets`, root only; the provider connects from the task, writes the run's `run_id` and a newline,
-  and reads one JSON line, `{"run_id": ..., "secrets": {...}}`. The helper answers only the run's task, once, and the
-  offer ends when abr-core closes its SSH channel or the run file expires; the abr-pve-backup README has the details.
+  and reads one JSON line, `{"run_id": ..., "secrets": {...}}`. The helper answers only the run's task, once. The
+  offer ends when the run file expires or is removed, and once abr-core's SSH channel is closed, as by its restart, it
+  stands only while the run's task runs; the abr-pve-backup README has the details.
   A run file that carries `secrets` itself, as hand tests write it, is read as it is, and `{}` means the run has none.
 - Secrets appear only under `secrets`. The provider never copies them into the result file, the task log, a command
   line or its own logs.

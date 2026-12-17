@@ -71,6 +71,14 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- A backup whose vzdump task waits for the node's lock no longer fails with
+  "the secrets of run ... are not on offer" when abr-core restarts in that
+  wait. The node helper's `hand-secrets` withdrew the secrets as soon as it
+  lost abr-core's connection, so the task found none once it got the lock. It
+  now keeps them for as long as the run's task runs on the node, at most until
+  the run file expires, and withdraws them when the task has ended, when no
+  task starts within 15 seconds, or when the run file is removed. An offer
+  that ends also leaves the socket of a newer one for the same run alone.
 - The S3 access key of a repository is no longer on the command line of the
   node's `abr-nbd-tool`, in a backup or in the check of the repository, nor on
   that of nbdkit in a restore, where every local user could read it with `ps`
