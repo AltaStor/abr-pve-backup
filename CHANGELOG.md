@@ -58,9 +58,9 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 - A first setup of a cluster that fails no longer leaves the package on the
   nodes it was installed on. abr-node-helper's new `remove-package`, which
-  abr-core asks for on those nodes, purges the package and removes the
-  dependencies apt brought in for it alone: those its removal leaves unneeded,
-  and not the ones that were unneeded before. apt waits at most a minute for
+  abr-core asks for on those nodes, purges the package and the dependencies
+  apt brought in for it alone: those its removal leaves unneeded, and not the
+  ones that were unneeded before. apt waits at most a minute for
   dpkg's lock. The helper refuses while the cluster has a storage of type
   "abr", which every node needs the package for.
 - `make deb` builds the package when `BUILD` is an absolute path. It failed

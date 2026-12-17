@@ -90,7 +90,7 @@ case " $* " in
     rm -f "$root/installed"
     [ -f "$root/brought-in" ] && cat "$root/brought-in" >> "$root/unneeded"
     exit 0 ;;
-*" remove "*)
+*" purge "*)
     shift 5
     for name; do
         grep -vx "$name" "$root/unneeded" > "$root/unneeded.new"
@@ -331,8 +331,8 @@ subtest 'the package a failed setup installed goes with what only it needed' => 
        "apt-get -s -q autoremove\n"
        . "apt-get -y -q -o DPkg::Lock::Timeout=60 purge abr-pve-backup\n"
        . "apt-get -s -q autoremove\n"
-       . "apt-get -y -q -o DPkg::Lock::Timeout=60 remove nbdkit nbd-client\n",
-       'purged with apt-get, which waits a minute for dpkg\'s lock, and the dependencies removed');
+       . "apt-get -y -q -o DPkg::Lock::Timeout=60 purge nbdkit nbd-client\n",
+       'purged with apt-get, which waits a minute for dpkg\'s lock, and the dependencies purged too');
     is_deeply(answer_of(undef, 'remove-package'), { removed => JSON::PP::false, dependencies => [] },
               'a node without the package has nothing to remove');
 

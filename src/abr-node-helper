@@ -819,8 +819,9 @@ sub package_present {
     return $state ne 'not-installed' && $state ne 'config-files';
 }
 
-# Takes back the package that a setup which failed has installed: purges it, then removes the dependencies apt brought
-# in for it alone, which its removal leaves unneeded. Packages that were unneeded before stay, as old kernels may be.
+# Takes back the package that a setup which failed has installed: purges it, then purges the dependencies apt brought
+# in for it alone, which its removal leaves unneeded: a plain removal would leave their configuration files, and dpkg
+# would list them. Packages that were unneeded before stay, as old kernels may be.
 # Refused while the cluster's configuration has a storage of type "abr", which PVE on a node without the package
 # warns about on every command. apt waits at most a minute for dpkg's lock, so that the failed setup ends soon.
 sub remove_package {
@@ -840,7 +841,7 @@ sub remove_package {
     my @dependencies = grep { !$before{$_} } unneeded_packages();
     if (@dependencies) {
         note('info', "removing what only $PACKAGE needed: @dependencies");
-        $code = run_quietly(@apt, 'remove', @dependencies);
+        $code = run_quietly(@apt, 'purge', @dependencies);
         fail("apt-get could not remove @dependencies, which only $PACKAGE needed (exit code $code)") if $code != 0;
     }
     answer({ removed => JSON::PP::true, dependencies => \@dependencies });
