@@ -116,6 +116,7 @@ later, so the key can install the package there. The package carries the copy ab
 | `version` | The helper's version, the installed package's, and whether sshd runs it as the forced command |
 | `package-status VERSION` | Whether the installed package is `VERSION` or newer, compared as dpkg does, see below |
 | `install-package` | Installs the package on standard input with `apt-get`, only `abr-pve-backup` for the node's architecture, and answers once PVE's daemons have loaded it |
+| `remove-package` | Takes back the package a failed setup installed: purges it and the dependencies only it needed, which its removal leaves unneeded; refused while the cluster has a storage of type `abr` |
 | `put-run NAME` | Writes the run file on standard input to `/run/abr/NAME`, mode 0600, by a rename |
 | `get-result NAME` | Prints `/run/abr/NAME`, a result file; exit code 3 when there is none |
 | `remove-run BASE` | Removes `BASE.json`, `BASE.result.json`, `BASE.log` and `BASE.stop` |

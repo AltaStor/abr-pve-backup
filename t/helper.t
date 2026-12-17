@@ -52,12 +52,17 @@ sub read_text {
 }
 
 # The stand-ins: dpkg-query reports what apt-get "installed", apt-get and dpkg-deb read the fields of a package that
-# is a text file, and pveum lists the tokens of tokens.json and logs what it removes.
+# is a text file, apt-get purges and removes packages from the lists of a scratch root, and pveum lists the tokens of
+# tokens.json and logs what it removes.
 write_text("$ROOT/bin/dpkg-query", <<'EOF', 0755);
 #!/bin/sh
 root=$(dirname "$0")/..
 [ -f "$root/installed" ] || exit 1
-printf 'install ok installed %s' "$(cat "$root/installed")"
+state=$(cat "$root/state" 2>/dev/null || echo 'install ok installed')
+case "$3" in
+*Version*) printf '%s %s' "$state" "$(cat "$root/installed")" ;;
+*) printf '%s' "$state" ;;
+esac
 EOF
 write_text("$ROOT/bin/dpkg", <<'EOF', 0755);
 #!/bin/sh
@@ -73,8 +78,26 @@ EOF
 write_text("$ROOT/bin/apt-get", <<'EOF', 0755);
 #!/bin/sh
 root=$(dirname "$0")/..
-for file; do :; done
 echo "apt-get $*" >> "$root/apt.log"
+for file; do :; done
+case " $* " in
+*" -s -q autoremove "*)
+    # What autoremove would take: unneeded, to which a purge adds the dependencies in brought-in.
+    [ -f "$root/unneeded" ] && sed 's/.*/Remv & [1.0-1]/' "$root/unneeded"
+    exit 0 ;;
+*" purge abr-pve-backup "*)
+    [ -f "$root/apt-fails" ] && { cat "$root/apt-fails"; exit 100; }
+    rm -f "$root/installed"
+    [ -f "$root/brought-in" ] && cat "$root/brought-in" >> "$root/unneeded"
+    exit 0 ;;
+*" purge "*)
+    shift 5
+    for name; do
+        grep -vx "$name" "$root/unneeded" > "$root/unneeded.new"
+        mv "$root/unneeded.new" "$root/unneeded"
+    done
+    exit 0 ;;
+esac
 grep -q FAIL "$file" && { echo "E: broken package"; exit 100; }
 sed -n 's/^Version: //p' "$file" > "$root/installed"
 mkdir -p "$root/usr/share/perl5/PVE/Storage/Custom"
@@ -285,6 +308,54 @@ subtest 'the answer about the package waits until PVE\'s daemons have loaded it'
 
     File::Path::remove_tree(map { "$ROOT/proc/$_" } qw(4101 4102 4103 4104 4111 4112 4113 4121 4122));
     unlink("$ROOT/proc/uptime");
+};
+
+subtest 'the package a failed setup installed goes with what only it needed' => sub {
+    my $kernel = "proxmox-kernel-6.14.8-2-pve-signed\n";
+    write_text("$ROOT/unneeded", $kernel);
+    write_text("$ROOT/brought-in", "nbdkit\nnbd-client\n");
+    write_text("$ROOT/etc/pve/storage.cfg", "dir: local\n\tpath /var/lib/vz\n\nabr: abr\n\tcontent backup\n");
+    my ($code, $stdout, $stderr) = helper(undef, 'remove-package');
+    is($code, 2, 'refused while the cluster has a storage of type abr');
+    like($stderr, qr/has a storage of type abr in \/etc\/pve\/storage\.cfg/, 'which it says');
+    is(read_text("$ROOT/installed"), "0.1.7\n", 'and the package stays');
+
+    write_text("$ROOT/etc/pve/storage.cfg", "dir: local\n\tpath /var/lib/vz\n");
+    unlink("$ROOT/apt.log");
+    is_deeply(answer_of(undef, 'remove-package'),
+              { removed => JSON::PP::true, dependencies => ['nbdkit', 'nbd-client'] },
+              'removed with the dependencies its removal left unneeded');
+    ok(!-e "$ROOT/installed", 'the package is gone');
+    is(read_text("$ROOT/unneeded"), $kernel, 'a package unneeded before stays');
+    is(read_text("$ROOT/apt.log"),
+       "apt-get -s -q autoremove\n"
+       . "apt-get -y -q -o DPkg::Lock::Timeout=60 purge abr-pve-backup\n"
+       . "apt-get -s -q autoremove\n"
+       . "apt-get -y -q -o DPkg::Lock::Timeout=60 purge nbdkit nbd-client\n",
+       'purged with apt-get, which waits a minute for dpkg\'s lock, and the dependencies purged too');
+    is_deeply(answer_of(undef, 'remove-package'), { removed => JSON::PP::false, dependencies => [] },
+              'a node without the package has nothing to remove');
+
+    write_text("$ROOT/installed", "0.1.7\n");
+    write_text("$ROOT/state", "install reinstreq half-configured");
+    unlink("$ROOT/brought-in");
+    is_deeply(answer_of(undef, 'remove-package'), { removed => JSON::PP::true, dependencies => [] },
+              'a package an install left half done is removed too');
+
+    write_text("$ROOT/installed", "0.1.7\n");
+    write_text("$ROOT/state", "deinstall ok config-files");
+    is_deeply(answer_of(undef, 'remove-package'), { removed => JSON::PP::false, dependencies => [] },
+              'one removed already, with its configuration files left, is not');
+    unlink("$ROOT/state");
+
+    write_text("$ROOT/apt-fails", "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 4242\n");
+    ($code, $stdout, $stderr) = helper(undef, 'remove-package');
+    is($code, 1, 'apt-get failing');
+    like($stderr, qr/E: Could not get lock .*\n.*could not remove abr-pve-backup \(exit code 100\)\n\z/,
+         'says so after apt\'s own lines');
+    is(read_text("$ROOT/installed"), "0.1.7\n", 'and the package stays');
+    is((helper(undef, 'remove-package', 'abr-pve-backup'))[0], 2, 'remove-package takes no argument');
+    unlink("$ROOT/apt-fails", "$ROOT/unneeded", "$ROOT/etc/pve/storage.cfg");
 };
 
 subtest 'the node and the cluster' => sub {
