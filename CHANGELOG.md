@@ -71,6 +71,13 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- When one disk of a VM fails, the backup's error no longer names the disks
+  stopped because of it, or not started yet, as failed with its cause. It
+  names only the disks that failed themselves. Each of the others is a warning
+  in the task log, also one that never started, and its entry in the result
+  file names the disk that failed in the new field `stopped_by`, from which
+  abr-core warns of it. A disk whose tool had ended by itself when another one
+  failed keeps its own cause and counts as failed, not as stopped.
 - A backup whose vzdump task waits for the node's lock no longer fails with
   "the secrets of run ... are not on offer" when abr-core restarts in that
   wait. The node helper's `hand-secrets` withdrew the secrets as soon as it

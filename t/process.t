@@ -97,6 +97,16 @@ subtest 'a failed job stops the others' => sub {
     ok(time() - $start < 5, 'without waiting for the slow job');
 };
 
+# The first job ends by itself while its output stays open, so the second one's failure comes before its end is handled.
+subtest 'a job that had failed itself is not taken for a stopped one' => sub {
+    my $seen = run([shell('first', 'sleep 10 & exit 3'), shell('second', 'sleep 0.3; exit 1'), shell('slow', 'sleep 10')],
+                   limit => 3, done => sub { my ($job, $status) = @_; return $status == 0 });
+    is($seen->{second}->{status} >> 8, 1, 'the job whose failure stops the others');
+    is($seen->{first}->{status} >> 8, 3, 'the job that failed before it keeps its own status');
+    is($seen->{first}->{stopped_by}, undef, 'and was not stopped');
+    is($seen->{slow}->{stopped_by}, 'second', 'the job still running was');
+};
+
 subtest 'a job that cannot start' => sub {
     my $seen = run([shell('broken', 'true', prepare => sub { die "no pipe today\n" }), shell('next', 'echo ran')]);
     is($seen->{broken}->{status}, undef, 'no exit status');

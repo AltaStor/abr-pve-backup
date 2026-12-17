@@ -155,16 +155,21 @@ subtest 'a disk that fails' => sub {
     my $data = read_json("$RUN/backup-9002.json");
     $data->{options}->{parallel_disks} = 1;
     write_json("$RUN/backup-9002.json", $data);
+    @logged = ();
 
     $provider->backup_init(9002, 'qemu', 1795467996);
     $provider->backup_vm_query_incremental(9002, \%sizes);
     eval { $provider->backup_vm(9002, "bios: ovmf\n", \%volumes, {}) };
-    like($@, qr/backup of drive-scsi0 drive-tpmstate0-backup failed: the NBD export offers no dirty bitmap 'x'/,
-         'the backup fails with the tool\'s reason');
+    is($@, "backup of drive-scsi0 failed: the NBD export offers no dirty bitmap 'x'\n",
+       'the backup fails with the tool\'s reason, and names only the disk that failed');
     my $disks = read_json("$RUN/backup-9002.result.json")->{disks};
     is($disks->{'drive-efidisk0'}->{status}, 'ok', 'the disk before it was backed up');
     is($disks->{'drive-scsi0'}->{error}, "the NBD export offers no dirty bitmap 'x'", 'the failed disk');
+    is($disks->{'drive-scsi0'}->{stopped_by}, undef, 'which failed itself');
     is($disks->{'drive-tpmstate0-backup'}->{error}, 'not started, since drive-scsi0 failed', 'the disk after it');
+    is($disks->{'drive-tpmstate0-backup'}->{stopped_by}, 'drive-scsi0', 'which names the disk that failed');
+    ok((grep { $_ eq 'warn: drive-tpmstate0-backup: not started, since drive-scsi0 failed' } @logged),
+       'and is a warning in the task log');
 
     $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
     is(read_json("$RUN/backup-9002.result.json")->{status}, 'error', 'the result file says error');
@@ -185,11 +190,13 @@ subtest 'a disk that fails stops the others, which say so' => sub {
     $provider->backup_init(9002, 'qemu', 1795467996);
     $provider->backup_vm_query_incremental(9002, \%sizes);
     eval { $provider->backup_vm(9002, "bios: ovmf\n", \%volumes, {}) };
-    like($@, qr/^backup of drive-efidisk0 drive-scsi0 drive-tpmstate0-backup failed: the NBD export offers no dirty/,
-         'the backup fails with the reason of the disk that failed, not of the first one named');
+    is($@, "backup of drive-scsi0 failed: the NBD export offers no dirty bitmap 'x'\n",
+       'the backup names the disk that failed and its reason, not the disks stopped because of it');
     my $disks = read_json("$RUN/backup-9002.result.json")->{disks};
     is($disks->{'drive-efidisk0'}->{error}, 'stopped, since drive-scsi0 failed', 'the disk running beside it');
     is($disks->{'drive-tpmstate0-backup'}->{error}, 'not started, since drive-scsi0 failed', 'the disk after it');
+    is($disks->{$_}->{stopped_by}, 'drive-scsi0', "$_ names the disk that failed")
+        for qw(drive-efidisk0 drive-tpmstate0-backup);
     ok((grep { $_ eq 'warn: drive-efidisk0: stopped, since drive-scsi0 failed' } @logged), 'a warning in the task log');
     ok(!(grep { m/exit code/ } @logged), 'with no exit code taken for a cause');
 

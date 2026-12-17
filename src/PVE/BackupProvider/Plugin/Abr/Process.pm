@@ -153,7 +153,8 @@ sub spawn {
 # Every line a job prints goes to $opts{line}->($job, $stream, $line), $stream being 'stdout' or 'stderr', and its end
 # to $opts{done}->($job, $status, $error), with the wait status, or the error that kept it from starting. When done
 # returns false, no further job starts, the running ones get SIGTERM and the failed job's label as stopped_by, and
-# $opts{skipped}->($job, 'failed', $label) hears of the rest.
+# $opts{skipped}->($job, 'failed', $label) hears of the rest. A job that had ended by then was not stopped: it has no
+# stopped_by, and its own end stands.
 #
 # A stopped task signals its whole process group, the running jobs included. SIGTERM or SIGINT therefore starts no
 # further job, tells $opts{skipped}->($job, 'stopped') of those, and waits for the running ones, so that they can
@@ -178,13 +179,24 @@ sub run_jobs {
     local $SIG{TERM} = sub { $interrupted //= time() };
     local $SIG{INT} = $SIG{TERM};
 
+    # Whether a started job has ended, taking its status when it has.
+    my $ended = sub {
+        my ($job) = @_;
+        return 1 if defined($job->{status});
+        return 0 if waitpid($job->{pid}, WNOHANG) != $job->{pid};
+        $job->{status} = $?;
+        $job->{ended} = time();
+        return 1;
+    };
+
     my $finish = sub {
         my ($job, $status, $error) = @_;
         my $continue = $opts{done}->($job, $status, $error);
         return if $continue || $stopping;
         $stopping = 1;
-        $_->{stopped_by} = $job->{label} for values %running;
-        kill('TERM', map { $_->{pid} } values %running);
+        my @stopped = grep { !$ended->($_) } values %running;
+        $_->{stopped_by} = $job->{label} for @stopped;
+        kill('TERM', map { $_->{pid} } @stopped);
         $opts{skipped}->($_, 'failed', $job->{label}) for splice(@queue);
     };
 
@@ -259,11 +271,7 @@ sub run_jobs {
 
         for my $pid (keys %running) {
             my $job = $running{$pid};
-            if (!defined($job->{status})) {
-                next if waitpid($pid, WNOHANG) != $pid;
-                $job->{status} = $?;
-                $job->{ended} = time();
-            }
+            next if !$ended->($job);
             # What the job wrote is there to read once it has ended; a child it left behind may hold its output
             # open, which is not waited for long.
             next if $job->{open} > 0 && time() - $job->{ended} < $OUTPUT_WAIT;

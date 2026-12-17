@@ -138,7 +138,7 @@ Paths are slash-separated segments that may not be empty, `.` or `..`, or start 
 | `started`, `finished` | both | UTC; `finished` is null while the run lasts |
 | `vmid`, `archive` | backup | The VM, and the restore point's volume name without the storage ID |
 | `guest_config`, `firewall_config` | backup | The texts PVE handed to the backup, null until `backup_vm` runs. `guest_config` includes PVE's `#qmdump#map` lines; abr-core stores both in the manifest and returns them in restore files. |
-| `disks.<device>` | backup | `name`, `size` as PVE reported it, `bitmap_requested`, `bitmap_granted` (`reuse`, `new` or `none`), `bitmap_name`, `kind` (`full` or `incremental`), `status` (`pending`, `running`, `ok`, `error`), `error`, `started`, `finished`, and `tool`: the utility's `--json` result document |
+| `disks.<device>` | backup | `name`, `size` as PVE reported it, `bitmap_requested`, `bitmap_granted` (`reuse`, `new` or `none`), `bitmap_name`, `kind` (`full` or `incremental`), `status` (`pending`, `running`, `ok`, `error`), `error`, `stopped_by`, `started`, `finished`, and `tool`: the utility's `--json` result document |
 | `archive`, `target_vmid` | restore | From the restore file |
 | `disks.<device>` | restore | `size`, `status` (`pending`, `serving`, `released`, `error`), `nbd_device`, `error`, `started`, `finished` |
 
@@ -147,6 +147,9 @@ How abr-core reads it:
 - **Backup:** it registers the restore point only when the task's exit status is OK and the result's `status` is `ok`.
   Each disk's `kind` tells full from incremental. `bitmap_requested` `use` with `bitmap_granted` `new` means PVE had
   lost the bitmap, and abr-core records the full with reason `IncrementalFallbackToFull`.
+- **A disk failed:** it stops the disks beside it, and those after it never start. They have `status` `error` too, with
+  `stopped_by` naming the disk that failed. The result's `error` names only the disks that failed themselves, and
+  abr-core reports each of the others as a warning.
 - **Provider died:** a result still `running` after the task ended means the provider died, so the run failed.
 - **Restore:** the task's exit status alone tells whether the restore succeeded, since PVE does not tell the provider
   whether a disk's copy succeeded. The result adds which disks were served and the provider's own errors. A restore

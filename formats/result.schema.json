@@ -68,7 +68,7 @@
     },
     "backup_disk": {
       "type": "object",
-      "required": ["name", "size", "bitmap_requested", "bitmap_granted", "bitmap_name", "kind", "status", "error", "started", "finished", "tool"],
+      "required": ["name", "size", "bitmap_requested", "bitmap_granted", "bitmap_name", "kind", "status", "error", "stopped_by", "started", "finished", "tool"],
       "allOf": [{ "$ref": "#/$defs/disk_times" }],
       "properties": {
         "name": { "$ref": "run.schema.json#/$defs/backup_name" },
@@ -81,6 +81,10 @@
         "bitmap_name": { "type": ["string", "null"] },
         "kind": { "enum": ["full", "incremental", null] },
         "status": { "enum": ["pending", "running", "ok", "error"] },
+        "stopped_by": {
+          "description": "The disk whose failure kept this one from being backed up: this disk did not fail itself. null otherwise.",
+          "anyOf": [{ "$ref": "run.schema.json#/$defs/device" }, { "type": "null" }]
+        },
         "tool": {
           "description": "The utility's --json result document, as it printed it.",
           "type": ["object", "null"]

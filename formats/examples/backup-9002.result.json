@@ -26,6 +26,7 @@
       "kind": "incremental",
       "status": "ok",
       "error": null,
+      "stopped_by": null,
       "started": "2026-11-17T21:00:05Z",
       "finished": "2026-11-17T21:00:06Z",
       "tool": { "command": "backup", "status": "ok", "name": "vm9002-efidisk0-20261117T210000", "kind": "incremental" }
@@ -39,6 +40,7 @@
       "kind": "full",
       "status": "ok",
       "error": null,
+      "stopped_by": null,
       "started": "2026-11-17T21:00:05Z",
       "finished": "2026-11-17T21:00:40Z",
       "tool": { "command": "backup", "status": "ok", "name": "vm9002-scsi0-20261117T210000", "kind": "full" }
@@ -52,6 +54,7 @@
       "kind": "full",
       "status": "ok",
       "error": null,
+      "stopped_by": null,
       "started": "2026-11-17T21:00:05Z",
       "finished": "2026-11-17T21:00:06Z",
       "tool": { "command": "backup", "status": "ok", "name": "vm9002-tpmstate0-20261117T210000", "kind": "full" }
