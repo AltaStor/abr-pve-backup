@@ -6,6 +6,14 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Added
 
+- Each backup server has a storage of its own, `abr-<id>`, since PVE keeps
+  a VM's dirty bitmaps per storage: backup servers that shared the storage
+  `abr` took each other's vzdump runs for their own, and their incrementals
+  missed changes. The node helper's `ensure-storage` and `remove-storage` add
+  and remove such a storage, by that name only; the run files of a server
+  with one carry its name (`backup-<vmid>-abr-<id>`,
+  `restore-<vmid>-<ctime>-abr-<id>`), and the provider reads them by it. The
+  storage `abr` keeps the names that servers of earlier versions write.
 - The node helper's `collect-config cluster` and `collect-config node` stream
   a node's and its cluster's configuration for abr-core's inventory backups,
   as `formats/collect-config.md` fixes it, with the collection and report
@@ -55,6 +63,8 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Changed
 
+- The provider no longer copies vzdump's task log to `/run/abr`, where
+  nothing read it: abr-core reads the log through PVE's API as the task runs.
 - `abr-nbd-tool` and `nbdkit-abr-plugin` load OpenSSL, curl and zlib from
   Debian instead of carrying static copies built by vcpkg, so that their
   security fixes reach the nodes with Debian's updates. The package depends on
@@ -71,6 +81,16 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- The prerm took only the storage named `abr` out of PVE's configuration
+  with the last node; it now takes every storage of type abr, each backup
+  server's own included, and names them while another node keeps them.
+- The logs of the nbdkit servers of restores in `/var/log/abr`, one for
+  every disk of every restore, were never removed. A `tmpfiles.d` rule now
+  has systemd's daily clean-up remove those older than 30 days.
+- The node helper kept a run's secrets for an hour at most, whatever the run
+  file's expiry said, so a backup that waited longer for the node's vzdump
+  lock lost them even with a longer `ALTASTOR_PVE_RUN_FILE_MINUTES` in
+  abr-core. The offer now lasts as long as the run file, up to a day.
 - When one disk of a VM fails, the backup's error no longer names the disks
   stopped because of it, or not started yet, as failed with its cause. It
   names only the disks that failed themselves. Each of the others is a warning

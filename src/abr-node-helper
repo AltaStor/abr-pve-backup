@@ -41,6 +41,13 @@
 #   update-helper            replaces this script with the one on standard input, after checking that it runs
 #   collect-config PART      streams the configuration of the cluster or of this node, PART cluster or node, as a tar
 #                            that ends with its manifest, for an inventory backup; it only reads
+#   ensure-storage NAME      adds the storage of type abr of one backup server, abr-<its 12 characters>, when the
+#                            cluster does not have it yet
+#   remove-storage NAME      removes such a storage from the cluster
+#
+# Each backup server has a storage of its own, since PVE keeps a VM's dirty bitmaps per storage, and its run files
+# carry the storage's name: backup-<vmid>-<storage> and restore-<vmid>-<ctime>-<storage>. The storage "abr", which
+# servers of earlier versions share, keeps the run names backup-<vmid> and restore-<vmid>-<ctime>.
 #
 # Anything else is refused. Every request, granted or refused, is logged to syslog as abr-node-helper.
 #
@@ -93,8 +100,9 @@ my $MAX_SECRETS = 64 << 10;
 my $MAX_PACKAGE = 512 << 20;
 my $MAX_HELPER = 1 << 20;
 
-# The longest a hand-off waits for its task, whatever the run file's expiry says.
-my $MAX_HAND_OFF = 3600;
+# The longest a hand-off waits for its task, whatever the run file's expiry says, which abr-core sets from
+# ALTASTOR_PVE_RUN_FILE_MINUTES: the offer lasts as long as the run file.
+my $MAX_HAND_OFF = 24 * 3600;
 
 # How often an offer of secrets is checked for being of use still, and how long its task may take to show up once the
 # connection to abr-core is lost, which may have stopped while PVE was starting the task. Tests wait less.
@@ -105,9 +113,10 @@ my $TASK_START_WAIT = $ROOT ? 2 : 15;
 # as the qemu-img of a killed restore, has closed it. Tests under a scratch root wait less.
 my $DETACH_WAIT = $ROOT ? 1 : 20;
 
-my $RUN_BASE = qr/(?:backup-[1-9][0-9]{2,8}|restore-[1-9][0-9]{2,8}-[0-9]{1,12})/;
-my $BACKUP_BASE = qr/backup-[1-9][0-9]{2,8}/;
-my $RESTORE_BASE = qr/restore-[1-9][0-9]{2,8}-[0-9]{1,12}/;
+my $OWN_STORAGE = qr/abr-[a-z0-9]{1,12}/;
+my $BACKUP_BASE = qr/backup-[1-9][0-9]{2,8}(?:-$OWN_STORAGE)?/;
+my $RESTORE_BASE = qr/restore-[1-9][0-9]{2,8}-[0-9]{1,12}(?:-$OWN_STORAGE)?/;
+my $RUN_BASE = qr/(?:$BACKUP_BASE|$RESTORE_BASE)/;
 my $RUN_ID = qr/[A-Za-z0-9][A-Za-z0-9_-]{0,63}/;
 my $STORAGE = qr/[a-z][a-z0-9_.-]*[a-z0-9]/;
 my $UPID = qr/UPID:[A-Za-z0-9.-]+:[0-9A-F]{8}:[0-9A-F]{8,9}:[0-9A-F]{8}:[a-z]+:[^:]*:[^:]+:/;
@@ -462,7 +471,7 @@ sub clean_backup {
 
     my ($base) = ($name // '') =~ m/^($BACKUP_BASE)$/ or refuse('clean-backup needs the name of a backup run');
     refuse('clean-backup takes freeze or nothing after the run') if defined($flag) && $flag ne 'freeze';
-    my ($vmid) = $base =~ m/^backup-([0-9]+)$/;
+    my ($vmid) = $base =~ m/^backup-([0-9]+)/;
     my ($storage, $fleecing);
     for my $file ("$RUN_DIR/$base.json", "$RUN_DIR/$base.result.json") {
         my $data = eval { JSON::PP->new->utf8->decode(read_file($file) // '') };
@@ -525,8 +534,11 @@ sub expected_task {
     refuse("run file $base.json does not name its kind, VM, run, task user and expiry")
         if ($kind ne 'backup' && $kind ne 'restore') || !$vmid || !$run_id || !$user || !$expires;
     # A backup's run is named after its VM; a restore's after the restore point it reads, which may be another VM's.
-    my $name = $kind eq 'backup' ? "backup-$vmid"
-        : ($run->{archive} // '') =~ m{^backup/([1-9][0-9]{2,8})/qemu-([0-9]{1,12})$} ? "restore-$1-$2" : '';
+    # Both carry the name of their storage, unless it is the shared "abr".
+    my ($storage) = ($run->{storage} // '') =~ m/^($STORAGE)$/;
+    my $suffix = defined($storage) && $storage ne 'abr' ? "-$storage" : '';
+    my $name = $kind eq 'backup' ? "backup-$vmid$suffix"
+        : ($run->{archive} // '') =~ m{^backup/([1-9][0-9]{2,8})/qemu-([0-9]{1,12})$} ? "restore-$1-$2$suffix" : '';
     refuse("run file $base.json does not match its name") if $base ne $name;
     return {
         run_id => $run_id,
@@ -963,6 +975,47 @@ sub remove_key {
         note('info', "removed the SSH key of inventory $inventory");
     }
     answer({ removed => $removed ? JSON::PP::true : JSON::PP::false });
+}
+
+# ---- the storage of a backup server --------------------------------------------------------------------------------
+
+# The cluster's storages, from /etc/pve/storage.cfg, as a map of name to type.
+sub storage_types {
+    my $list = output_of('pvesh', 'get', '/storage', '--output-format', 'json')
+        // fail('pvesh could not list the storages of the cluster');
+    my $storages = eval { JSON::PP->new->utf8->decode($list) };
+    fail('pvesh listed the storages in an unknown form') if ref($storages) ne 'ARRAY';
+    return { map { ($_->{storage} // '') => ($_->{type} // '') } grep { ref($_) eq 'HASH' } @$storages };
+}
+
+# Adds a backup server's own storage, of type abr and for backups only, as abr-core's setup adds it.
+sub ensure_storage {
+    my ($name) = @_;
+
+    ($name) = ($name // '') =~ m/^($OWN_STORAGE)$/ or refuse('ensure-storage needs the name of a storage abr-<id>');
+    my $type = storage_types()->{$name};
+    if (defined($type)) {
+        refuse("the cluster has a storage named $name of type $type") if $type ne 'abr';
+        return answer({ storage => $name, added => JSON::PP::false });
+    }
+    my $code = run_quietly('pvesm', 'add', 'abr', $name, '--content', 'backup', '--prune-backups', 'keep-all=1');
+    fail("pvesm could not add the storage $name (exit code $code)") if $code != 0;
+    note('info', "added the storage $name");
+    answer({ storage => $name, added => JSON::PP::true });
+}
+
+# Removes a backup server's own storage; the shared "abr" goes with the package, by its prerm.
+sub remove_storage {
+    my ($name) = @_;
+
+    ($name) = ($name // '') =~ m/^($OWN_STORAGE)$/ or refuse('remove-storage needs the name of a storage abr-<id>');
+    my $type = storage_types()->{$name};
+    return answer({ removed => JSON::PP::false }) if !defined($type);
+    refuse("the storage $name is of type $type, not abr") if $type ne 'abr';
+    my $code = run_quietly('pvesm', 'remove', $name);
+    fail("pvesm could not remove the storage $name (exit code $code)") if $code != 0;
+    note('info', "removed the storage $name");
+    answer({ removed => JSON::PP::true });
 }
 
 # Replaces this script with the one on standard input. The new script must compile and answer version before it
@@ -1478,6 +1531,8 @@ my %commands = (
     'cluster-info' => \&cluster_info,
     'remove-token' => \&remove_token,
     'remove-key' => \&remove_key,
+    'ensure-storage' => \&ensure_storage,
+    'remove-storage' => \&remove_storage,
     'update-helper' => \&update_helper,
     'collect-config' => \&collect_config,
 );
@@ -1487,7 +1542,7 @@ my $handler = $commands{$command} or refuse("unknown command $command");
 my %arity = (
     (map { $_ => [1, 1] }
         qw(package-status put-run get-result remove-run clean-restore hand-secrets remove-token remove-key
-            collect-config)),
+            collect-config ensure-storage remove-storage)),
     'stop-run' => [2, 2],
     'clean-backup' => [1, 2],
 );

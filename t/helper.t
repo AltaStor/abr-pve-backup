@@ -105,6 +105,18 @@ rm -f "$root/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm"
 echo "package PVE::Storage::Custom::AbrPlugin;" > "$root/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm"
 echo "Setting up abr-pve-backup"
 EOF
+# pvesh lists the storages of storages.json, and pvesm logs what it is asked to do.
+write_text("$ROOT/bin/pvesh", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+[ "$1 $2" = "get /storage" ] || exit 2
+cat "$root/storages.json" 2>/dev/null || echo '[]'
+EOF
+write_text("$ROOT/bin/pvesm", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+echo "$*" >> "$root/pvesm.log"
+EOF
 write_text("$ROOT/bin/pveum", <<'EOF', 0755);
 #!/bin/sh
 root=$(dirname "$0")/..
@@ -377,6 +389,43 @@ subtest 'the node and the cluster' => sub {
     is_deeply($info->{nodes}->{node2}, { ssh_known_hosts => undef, pveproxy_ssl_pem => undef }, 'or none');
     is($info->{root_ca}, "CA\n", 'the root CA');
     is($info->{host_keys}, "ssh-ed25519 AAAAH root\@node1\n", 'this node\'s public host keys, not its private ones');
+};
+
+subtest 'the run files of a backup server with a storage of its own' => sub {
+    write_text("$ROOT/run/abr/backup-9002-abr-inv1.result.json", '{"status":"ok"}');
+    is((helper(undef, 'get-result', 'backup-9002-abr-inv1.result.json'))[1], '{"status":"ok"}',
+       'carry the storage after the VM');
+    is_deeply(answer_of(undef, 'remove-run', 'restore-9002-1795467995-abr-inv1'), { removed => [] },
+              'and after the restore point');
+    is((helper(undef, 'remove-run', 'backup-9002-local'))[0], 2, 'a storage of another name is refused');
+    is((helper(undef, 'remove-run', 'backup-9002-abr-'))[0], 2, 'and a storage without its ID');
+    is_deeply(answer_of(undef, 'remove-run', 'backup-9002-abr-inv1'),
+              { removed => ['backup-9002-abr-inv1.result.json'] }, 'removed by that name');
+};
+
+subtest 'the storage of a backup server' => sub {
+    unlink("$ROOT/pvesm.log");
+    write_text("$ROOT/storages.json",
+               encode_json([{ storage => 'abr', type => 'abr' }, { storage => 'local', type => 'dir' }]));
+    is_deeply(answer_of(undef, 'ensure-storage', 'abr-inv1'), { storage => 'abr-inv1', added => JSON::PP::true },
+              'is added when the cluster lacks it');
+    is(read_text("$ROOT/pvesm.log"), "add abr abr-inv1 --content backup --prune-backups keep-all=1\n",
+       'for backups, as a setup adds it');
+    write_text("$ROOT/storages.json", encode_json([{ storage => 'abr-inv1', type => 'abr' }]));
+    is_deeply(answer_of(undef, 'ensure-storage', 'abr-inv1'), { storage => 'abr-inv1', added => JSON::PP::false },
+              'and left as it is when there');
+    is_deeply(answer_of(undef, 'remove-storage', 'abr-inv1'), { removed => JSON::PP::true }, 'is removed');
+    is(read_text("$ROOT/pvesm.log"),
+       "add abr abr-inv1 --content backup --prune-backups keep-all=1\nremove abr-inv1\n", 'with pvesm');
+    is_deeply(answer_of(undef, 'remove-storage', 'abr-inv2'), { removed => JSON::PP::false },
+              'none of another server');
+    write_text("$ROOT/storages.json", encode_json([{ storage => 'abr-inv1', type => 'dir' }]));
+    is((helper(undef, 'ensure-storage', 'abr-inv1'))[0], 2, 'a storage of that name of another type is refused');
+    is((helper(undef, 'remove-storage', 'abr-inv1'))[0], 2, 'and not removed');
+    is((helper(undef, 'ensure-storage', 'abr'))[0], 2, 'the shared storage is not a server\'s own');
+    is((helper(undef, 'remove-storage', 'abr'))[0], 2, 'and goes only with the package');
+    is((helper(undef, 'ensure-storage', 'local'))[0], 2, 'nor is a storage of any other name');
+    unlink("$ROOT/storages.json", "$ROOT/pvesm.log");
 };
 
 subtest 'tokens and keys of an inventory' => sub {

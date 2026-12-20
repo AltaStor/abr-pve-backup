@@ -486,4 +486,20 @@ subtest 'restores AltaStor did not start' => sub {
     like($@, qr/no restore file for backup\/9002\/qemu-1795467999/, 'no restore file');
 };
 
+subtest 'a backup server with a storage of its own' => sub {
+    local $0 = task('vzdump', 9002);
+    my $own = PVE::BackupProvider::Plugin::Abr->new('PVE::Storage::Custom::AbrPlugin', {}, 'abr-inv1', sub { });
+    backup_run('drive-scsi0' => { name => 'vm9002-scsi0', bitmap => 'new' });
+    my $data = read_json("$RUN/backup-9002.json");
+    unlink("$RUN/backup-9002.json");
+    eval { $own->backup_init(9002, 'qemu', 1795467995) };
+    like($@, qr/no run file for VM 9002/, 'reads no run file of the shared storage');
+    $data->{storage} = 'abr-inv1';
+    write_json("$RUN/backup-9002-abr-inv1.json", $data);
+    is_deeply($own->backup_init(9002, 'qemu', 1795467995), { 'archive-name' => '9002/qemu-1795467995' },
+              'but the one that carries its name');
+    ok(-e "$RUN/backup-9002-abr-inv1.result.json", 'and writes its result file by that name');
+    unlink("$RUN/backup-9002-abr-inv1.json", "$RUN/backup-9002-abr-inv1.result.json");
+};
+
 done_testing();
