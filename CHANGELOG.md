@@ -63,6 +63,8 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Changed
 
+- `abr-nbd-tool` does not wait for the EC2 metadata service when the
+  repository names a region or an endpoint.
 - The provider no longer copies vzdump's task log to `/run/abr`, where
   nothing read it: abr-core reads the log through PVE's API as the task runs.
 - `abr-nbd-tool` and `nbdkit-abr-plugin` load OpenSSL, curl and zlib from
@@ -81,6 +83,14 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- A backup to S3 no longer fails once one disk has stored about 49 to 78
+  GiB, where its upload reached the 10,000 parts that S3 takes. The
+  package's `abr-nbd-tool` takes abr-disk-tools cc47414, whose backup
+  library sizes the parts from the disk; a disk over 47 TiB is refused
+  before anything is written.
+- `abr-nbd-tool` removes a backup index first, so a removal that stops
+  halfway leaves no listed backup without its data, and refuses an
+  encrypted backup when it gets no random data for its key.
 - The prerm took only the storage named `abr` out of PVE's configuration
   with the last node; it now takes every storage of type abr, each backup
   server's own included, and names them while another node keeps them.
