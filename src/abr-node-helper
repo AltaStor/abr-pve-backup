@@ -93,8 +93,9 @@ my $MAX_SECRETS = 64 << 10;
 my $MAX_PACKAGE = 512 << 20;
 my $MAX_HELPER = 1 << 20;
 
-# The longest a hand-off waits for its task, whatever the run file's expiry says.
-my $MAX_HAND_OFF = 3600;
+# The longest a hand-off waits for its task, whatever the run file's expiry says, which abr-core sets from
+# ALTASTOR_PVE_RUN_FILE_MINUTES: the offer lasts as long as the run file.
+my $MAX_HAND_OFF = 24 * 3600;
 
 # How often an offer of secrets is checked for being of use still, and how long its task may take to show up once the
 # connection to abr-core is lost, which may have stopped while PVE was starting the task. Tests wait less.

@@ -71,6 +71,10 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- The node helper kept a run's secrets for an hour at most, whatever the run
+  file's expiry said, so a backup that waited longer for the node's vzdump
+  lock lost them even with a longer `ALTASTOR_PVE_RUN_FILE_MINUTES` in
+  abr-core. The offer now lasts as long as the run file, up to a day.
 - When one disk of a VM fails, the backup's error no longer names the disks
   stopped because of it, or not started yet, as failed with its cause. It
   names only the disks that failed themselves. Each of the others is a warning
