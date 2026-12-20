@@ -37,6 +37,7 @@ PERL5DIR = /usr/share/perl5
 LIBDIR = /usr/lib/abr
 MODULES_LOAD_DIR = /usr/lib/modules-load.d
 MODPROBE_DIR = /usr/lib/modprobe.d
+TMPFILES_DIR = /usr/lib/tmpfiles.d
 
 .PHONY: test binaries install deb version version-check
 
@@ -76,6 +77,7 @@ install: version-check
 	install -D -m 0644 $(NBDKIT_PLUGIN) "$(DESTDIR)$(LIBDIR)/nbdkit-abr-plugin.so"
 	install -D -m 0644 package/modules-load.conf "$(DESTDIR)$(MODULES_LOAD_DIR)/abr-pve-backup.conf"
 	install -D -m 0644 package/modprobe.conf "$(DESTDIR)$(MODPROBE_DIR)/abr-pve-backup.conf"
+	install -D -m 0644 package/tmpfiles.conf "$(DESTDIR)$(TMPFILES_DIR)/abr-pve-backup.conf"
 
 deb: version-check
 	package/build-deb.sh "$(VERSION)" "$(BUILD)" "$(TOOLS_BUILD)"

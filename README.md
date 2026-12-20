@@ -89,7 +89,8 @@ node that does not answer, and the prerm names them. Until the storage goes with
 without the package warns "unsupported type 'abr'" on every command: the warning comes when PVE reads the file, so
 limiting the storage to some nodes would not silence it. An upgrade leaves the storage alone, and a failure never stops
 the removal; the prerm then gives `pvesm remove abr`, which removes the storage by hand. A purge also removes the logs
-in `/var/log/abr`. To remove AltaStor from a cluster, remove the package from every node; what else stays on the
+in `/var/log/abr`, where the logs of restores older than 30 days go anyway, with systemd's daily clean-up of temporary
+files. To remove AltaStor from a cluster, remove the package from every node; what else stays on the
 cluster, and how to remove it, is in abr-core's `doc/ProxmoxBackup.md`.
 
 The binaries load OpenSSL, curl and zlib from Debian, so their security fixes reach the nodes with Debian's updates;

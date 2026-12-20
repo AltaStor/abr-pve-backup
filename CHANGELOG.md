@@ -71,6 +71,9 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- The logs of the nbdkit servers of restores in `/var/log/abr`, one for
+  every disk of every restore, were never removed. A `tmpfiles.d` rule now
+  has systemd's daily clean-up remove those older than 30 days.
 - The node helper kept a run's secrets for an hour at most, whatever the run
   file's expiry said, so a backup that waited longer for the node's vzdump
   lock lost them even with a longer `ALTASTOR_PVE_RUN_FILE_MINUTES` in
