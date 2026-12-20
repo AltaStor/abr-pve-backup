@@ -55,6 +55,8 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Changed
 
+- The provider no longer copies vzdump's task log to `/run/abr`, where
+  nothing read it: abr-core reads the log through PVE's API as the task runs.
 - `abr-nbd-tool` and `nbdkit-abr-plugin` load OpenSSL, curl and zlib from
   Debian instead of carrying static copies built by vcpkg, so that their
   security fixes reach the nodes with Debian's updates. The package depends on

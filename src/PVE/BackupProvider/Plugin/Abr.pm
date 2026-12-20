@@ -22,7 +22,6 @@ package PVE::BackupProvider::Plugin::Abr;
 use strict;
 use warnings;
 
-use File::Copy qw(copy);
 use File::Path qw(make_path);
 use JSON::PP;
 use POSIX qw(strftime WNOHANG);
@@ -452,15 +451,9 @@ sub backup_cleanup {
     return { stats => { 'archive-size' => $stored } };
 }
 
-# The task log goes next to the result file, for abr-core to keep with the run.
+# vzdump offers the task log to keep with the backup. abr-core reads the log through PVE's API as the task runs, and
+# keeps it with the session, so the provider keeps no copy.
 sub backup_handle_log_file {
-    my ($self, $vmid, $filename) = @_;
-
-    ($vmid) = "$vmid" =~ $PVE_VALUE{vmid} or return;
-    return if !-f "$RUN_DIR/backup-$vmid.result.json";
-    my $log = "$RUN_DIR/backup-$vmid.log";
-    copy($filename, $log) or die "cannot copy the task log: $!\n";
-    chmod(0600, $log);
     return;
 }
 

@@ -35,11 +35,11 @@ All files live in `/run/abr` on the node: tmpfs, directory mode 0700, owner root
    writes the result file with status `running`. It replaces the result file atomically after every step, so abr-core
    can read progress at any time.
 5. At the end, in `backup_cleanup` or `restore_vm_cleanup`, the provider writes the final status and deletes the run
-   file. After a backup, PVE hands the provider the task log,
-   which it copies to `backup-<vmid>.log` next to the result file, readable by root only.
+   file. After a backup, PVE offers the provider the task log, which it does not keep: abr-core reads the log through
+   PVE's API as the task runs.
 6. When the task has ended, abr-core reads the result file through the helper (`get-result`), checks that its `run_id`
-   is the run it started, takes the task's exit status from the API, and deletes the result file, the backup's log and
-   any run file left over (`remove-run`). A run
+   is the run it started, takes the task's exit status from the API, and deletes the result file and any run file left
+   over (`remove-run`), with the copy of the task log that earlier packages kept. A run
    the provider refused leaves its run file behind, and an old result file may still carry the previous run's ID.
 
 To stop a backup, abr-core has the helper write `backup-<vmid>.stop` (`stop-run`), which holds the run's ID and a
