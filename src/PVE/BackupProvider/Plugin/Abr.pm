@@ -167,6 +167,15 @@ sub backup_get_mechanism {
 
 # A backup needs a run file for this VM, meant for this task: AltaStor starts one vzdump task per VM, and a backup
 # started anywhere else is refused.
+# The name of a run's files: a storage other than the shared "abr" adds its own, so that the runs of backup servers
+# with storages of their own never meet on a node.
+sub run_name {
+    my ($self, @parts) = @_;
+
+    my $name = join('-', @parts);
+    return $self->{storeid} eq 'abr' ? $name : "$name-$self->{storeid}";
+}
+
 sub backup_init {
     my ($self, $vmid, $vmtype, $start_time) = @_;
 
@@ -174,7 +183,8 @@ sub backup_init {
     $vmid = pve_value(vmid => $vmid);
     $start_time = pve_value(start_time => $start_time);
 
-    my $file = "$RUN_DIR/backup-$vmid.json";
+    my $base = "$RUN_DIR/" . $self->run_name('backup', $vmid);
+    my $file = "$base.json";
     my $run = load_run($file, 'backup', $self->{storeid})
         // die "no run file for VM $vmid: start backups of this storage from AltaStor\n";
     my $task = $run->{task};
@@ -186,8 +196,8 @@ sub backup_init {
     my $name = "$vmid/qemu-$start_time";
     my $state = {
         run => $run,
-        result_file => "$RUN_DIR/backup-$vmid.result.json",
-        stop_file => "$RUN_DIR/backup-$vmid.stop",
+        result_file => "$base.result.json",
+        stop_file => "$base.stop",
         result => {
             format => 'abr-pve-result',
             version => 1,
@@ -468,7 +478,8 @@ sub restore_state {
     return $self->{'restore-states'}->{$volname} if $self->{'restore-states'}->{$volname};
     my (undef, $name) = $self->{'storage-plugin'}->parse_volname($volname);
     my ($vmid, $ctime) = $name =~ m!^([0-9]+)/qemu-([0-9]+)$! or die "unexpected archive '$name'\n";
-    my $file = "$RUN_DIR/restore-$vmid-$ctime.json";
+    my $base = "$RUN_DIR/" . $self->run_name('restore', $vmid, $ctime);
+    my $file = "$base.json";
     my $run = load_run($file, 'restore', $self->{storeid})
         // die "no restore file for $volname: AltaStor restore points are restored from AltaStor\n";
     my $task = $run->{task};
@@ -479,7 +490,7 @@ sub restore_state {
 
     my $state = {
         run => $run,
-        result_file => "$RUN_DIR/restore-$vmid-$ctime.result.json",
+        result_file => "$base.result.json",
         result => {
             format => 'abr-pve-result',
             version => 1,

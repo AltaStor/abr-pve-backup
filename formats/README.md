@@ -24,6 +24,11 @@ All files live in `/run/abr` on the node: tmpfs, directory mode 0700, owner root
 | Backup of VM `<vmid>` | `backup-<vmid>.json` | `backup-<vmid>.result.json` |
 | Restore of `backup/<vmid>/qemu-<ctime>` | `restore-<vmid>-<ctime>.json` | `restore-<vmid>-<ctime>.result.json` |
 
+These are the names on the storage `abr`, which backup servers of earlier versions share. A backup server with a
+storage of its own, `abr-<id>`, adds its name: `backup-<vmid>-abr-<id>.json`, `restore-<vmid>-<ctime>-abr-<id>.json`
+and the result files after them, so that the runs of two servers never meet on a node. PVE keeps a VM's dirty bitmaps
+per storage, so each server's are its own too.
+
 1. Before a run, abr-core deletes what an earlier run of the same name left behind, after it has registered or
    discarded that run's result.
 2. abr-core writes the run file through abr-node-helper (`put-run`), which writes it to a temporary name and renames it,
@@ -42,7 +47,7 @@ All files live in `/run/abr` on the node: tmpfs, directory mode 0700, owner root
    over (`remove-run`), with the copy of the task log that earlier packages kept. A run
    the provider refused leaves its run file behind, and an old result file may still carry the previous run's ID.
 
-To stop a backup, abr-core has the helper write `backup-<vmid>.stop` (`stop-run`), which holds the run's ID and a
+To stop a backup, abr-core has the helper write `backup-<vmid>.stop`, or `backup-<vmid>-abr-<id>.stop` (`stop-run`), which holds the run's ID and a
 newline. The provider fails the backup at its next step when the file names its run, so that vzdump cleans up after
 itself; `put-run` and `remove-run` remove the file.
 
@@ -73,7 +78,7 @@ older provider cannot safely ignore raises `version`, and a provider refuses ver
 | `run_id` | both | abr-core's ID of the run, repeated in the result file and the task log |
 | `created`, `expires` | both | UTC, `YYYY-MM-DDTHH:MM:SSZ` |
 | `task_user` | both | The PVE user or API token abr-core starts tasks as, such as `abr@pve!abr-core` |
-| `storage` | both | ID of the abr storage in PVE |
+| `storage` | both | ID of the abr storage in PVE: the shared `abr`, or the backup server's own `abr-<id>`, whose name the run's files carry |
 | `repository` | both | Where the backups are, see below |
 | `secrets` | both | `key` (encryption key), `secret_key` (S3), `smb_password`; all optional. abr-core leaves `secrets` out, and the provider takes them from the node helper; an empty object means the run has none |
 | `vmid` | backup | The VM to back up |

@@ -124,6 +124,23 @@ subtest 'a node that does not answer keeps the storage' => sub {
          'both reasons at once');
 };
 
+subtest 'the storages of backup servers go with the shared one' => sub {
+    my $dir = scratch();
+    my $own = { storage => 'abr-inv1', type => 'abr', content => 'backup' };
+    answers($dir, '/storage' => [$LOCAL, $ABR, $own], '/cluster/status' => [member('pve1', local => 1)]);
+    my ($output, $status, $commands) = prerm($dir, 'remove');
+    is_deeply($commands, ['remove abr', 'remove abr-inv1'], 'each is removed');
+    like($output, qr/removed the abr-inv1 storage from PVE's configuration/, 'and named');
+
+    $dir = scratch();
+    answers($dir, '/storage' => [$own], '/cluster/status' => [member('pve1', local => 1), member('pve2')],
+            '/nodes/pve2/storage' => [$own]);
+    ($output, $status, $commands) = prerm($dir, 'remove');
+    is_deeply($commands, [], 'a server\'s own storage alone keeps the package on another node');
+    like($output, qr/the abr-inv1 storage stays in PVE's configuration, since node pve2 still has the package/,
+         'and says so');
+};
+
 subtest 'nothing to do' => sub {
     my $dir = scratch();
     answers($dir, '/storage' => [$LOCAL, $ABR], '/cluster/status' => [member('pve1', local => 1)]);
@@ -142,7 +159,8 @@ subtest 'what fails does not stop the removal' => sub {
     my $dir = scratch();
     my ($output, $status, $commands) = prerm($dir, 'remove');
     is($status, 0, 'PVE that does not answer');
-    like($output, qr/could not be read, so the abr storage stays in it\. .* pvesm remove abr/, 'says what to do');
+    like($output, qr/could not be read, so its storages of type abr stay in it\. .* pvesm remove <name>/,
+         'says what to do');
 
     answers($dir, '/storage' => [$ABR], '/cluster/status' => [member('pve1', local => 1)]);
     write_text("$dir/pvesm.fail", '');

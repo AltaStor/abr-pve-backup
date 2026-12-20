@@ -6,6 +6,14 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Added
 
+- Each backup server has a storage of its own, `abr-<id>`, since PVE keeps
+  a VM's dirty bitmaps per storage: backup servers that shared the storage
+  `abr` took each other's vzdump runs for their own, and their incrementals
+  missed changes. The node helper's `ensure-storage` and `remove-storage` add
+  and remove such a storage, by that name only; the run files of a server
+  with one carry its name (`backup-<vmid>-abr-<id>`,
+  `restore-<vmid>-<ctime>-abr-<id>`), and the provider reads them by it. The
+  storage `abr` keeps the names that servers of earlier versions write.
 - The node helper's `collect-config cluster` and `collect-config node` stream
   a node's and its cluster's configuration for abr-core's inventory backups,
   as `formats/collect-config.md` fixes it, with the collection and report
@@ -73,6 +81,9 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- The prerm took only the storage named `abr` out of PVE's configuration
+  with the last node; it now takes every storage of type abr, each backup
+  server's own included, and names them while another node keeps them.
 - The logs of the nbdkit servers of restores in `/var/log/abr`, one for
   every disk of every restore, were never removed. A `tmpfiles.d` rule now
   has systemd's daily clean-up remove those older than 30 days.

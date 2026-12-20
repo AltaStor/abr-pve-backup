@@ -79,16 +79,17 @@ The package installs:
 It depends on nbdkit, nbd-client and cifs-utils from Debian, and on PVE 9's pve-manager and storage library.
 Installing it loads the `nbd` module. PVE's daemons (pvedaemon, pveproxy, pvestatd, pvescheduler) load the storage
 plugin when pve-manager's trigger on `/usr/share/perl5/PVE` reloads them once dpkg is done, as for any package that
-puts files there; running tasks go on. Every node of a cluster needs the package before an "abr" storage is added, and
-the storage has to go before the package does, or PVE warns about the unknown storage type on every command.
+puts files there; running tasks go on. Every node of a cluster needs the package before a storage of type "abr" is
+added, and the storages of that type have to go before the package does, or PVE warns about the unknown storage type on every command.
 
-**Removing it.** `apt-get remove abr-pve-backup` on a node runs the package's prerm, which takes the "abr" storage out
-of `/etc/pve/storage.cfg` when no other node of the cluster has the package: PVE there lists no storage of type "abr",
-which only a node with the plugin can. A node that still has the package keeps the storage for the cluster, as does a
-node that does not answer, and the prerm names them. Until the storage goes with the last of them, PVE on the nodes
+**Removing it.** `apt-get remove abr-pve-backup` on a node runs the package's prerm, which takes the storages of type
+"abr" out of `/etc/pve/storage.cfg` when no other node of the cluster has the package: the shared "abr" of backup
+servers of earlier versions and each backup server's own, `abr-<id>`. A node with the package lists a storage of type
+"abr", which only a node with the plugin can. A node that still has the package keeps the storages for the cluster, as
+does a node that does not answer, and the prerm names them. Until the storages go with the last of them, PVE on the nodes
 without the package warns "unsupported type 'abr'" on every command: the warning comes when PVE reads the file, so
 limiting the storage to some nodes would not silence it. An upgrade leaves the storage alone, and a failure never stops
-the removal; the prerm then gives `pvesm remove abr`, which removes the storage by hand. A purge also removes the logs
+the removal; the prerm then gives `pvesm remove <name>`, which removes a storage by hand. A purge also removes the logs
 in `/var/log/abr`, where the logs of restores older than 30 days go anyway, with systemd's daily clean-up of temporary
 files. To remove AltaStor from a cluster, remove the package from every node; what else stays on the
 cluster, and how to remove it, is in abr-core's `doc/ProxmoxBackup.md`.
@@ -132,13 +133,16 @@ later, so the key can install the package there. The package carries the copy ab
 | `remove-key INVENTORY` | Removes the line marked `altastor-inventory:<id>` from the shared `authorized_keys` |
 | `update-helper` | Replaces the helper with the script on standard input, which must compile and answer `version` first; the old one stays as `abr-node-helper.previous` |
 | `collect-config PART` | Streams the configuration of the cluster (`cluster`) or of this node (`node`) as a tar that ends with its manifest, for an inventory backup, see below |
+| `ensure-storage NAME` | Adds the storage of one backup server, `abr-<id>` of type abr for backups only, when the cluster lacks it |
+| `remove-storage NAME` | Removes such a storage; the shared "abr" goes only with the package |
 
-Names are run names (`backup-<vmid>`, `restore-<vmid>-<ctime>`) and inventory IDs, checked by pattern; input on
+Names are run names (`backup-<vmid>`, `restore-<vmid>-<ctime>`, with `-abr-<id>` after them for a server's own
+storage), storage names (`abr-<id>`) and inventory IDs, checked by pattern; input on
 standard input has a size limit; anything else is refused with exit code 2. The helper runs in taint mode with a fixed
 `PATH`, and logs every request it grants or refuses to syslog as `abr-node-helper` (`journalctl -t abr-node-helper`).
 
 **PVE's daemons after an install.** pve-manager's trigger reloads PVE's daemons once dpkg is done, and the reload is
-graceful: pvedaemon and pveproxy start new workers, which load the "abr" storage, and send TERM to the old ones 5 s
+graceful: pvedaemon and pveproxy start new workers, which load the storage plugin, and send TERM to the old ones 5 s
 later. Until then an old worker still takes new connections, and a stopping worker of pvedaemon still answers the
 requests that come on the connections it holds. A vzdump or a restore that reaches such a worker runs without the
 storage and fails with "storage 'abr' does not exist", or runs the earlier version's modules after an upgrade.
