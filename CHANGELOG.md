@@ -83,6 +83,10 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Fixed
 
+- A backup to S3 whose name was taken could delete the index of the backup
+  stored there, when the server failed to answer the check of the name, for
+  example under load. The package's `abr-nbd-tool` takes abr-disk-tools
+  9bd1b50, which refuses the backup then and keeps the stored one.
 - A backup to S3 no longer fails once one disk has stored about 49 to 78
   GiB, where its upload reached the 10,000 parts that S3 takes. The
   package's `abr-nbd-tool` takes abr-disk-tools cc47414, whose backup
