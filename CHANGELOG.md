@@ -226,3 +226,12 @@ All notable changes to `abr-pve-backup` are recorded here.
   declares API version 17, whose changes it was checked against: it names no
   guest volumes and declares no properties, and the provider returns the guest
   configuration of a restore as the backup got it, with its identity.
+
+### Security
+
+- The key of an encrypted backup is stretched with Argon2id before it
+  protects the backup's data key, where one unsalted SHA-256 let whoever had
+  a copy of a repository guess keys fast. The package takes abr-disk-tools
+  bbc8823 for it. Backups written before are restored as before. The package
+  up to 1.0.26 cannot restore the new backups and says that the key does not
+  decrypt them.
