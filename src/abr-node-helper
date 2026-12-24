@@ -18,7 +18,7 @@
 #   version                  the helper's version, the installed package's and the node's Debian architecture
 #   package-status VERSION   whether the installed package is VERSION or newer, once PVE's daemons have loaded it
 #   install-package          installs the abr-pve-backup package that comes on standard input, and answers once
-#                            PVE's daemons have loaded it
+#                            PVE's daemons have loaded it, with those that ended in their reload started again
 #   remove-package           removes the package that a setup which failed has installed, with the dependencies only
 #                            it needed, while the cluster has no storage of type abr
 #   put-run NAME             writes a run file from standard input to /run/abr
@@ -816,6 +816,55 @@ sub wait_for_api_daemons {
     }
 }
 
+# PVE's daemons that pve-manager's trigger reloads when a package puts files into PVE's Perl folder or takes them away.
+my @PVE_SERVICES = qw(pvedaemon pvestatd pveproxy spiceproxy pvescheduler);
+# How long a daemon that was started again has to stay up. Tests under a scratch root wait less.
+my $START_WAIT = $ROOT ? 0.1 : 1;
+
+# The state systemd gives a service, such as active, reloading or inactive; empty when it cannot be told.
+sub service_state {
+    my ($service) = @_;
+
+    my ($state) = (output_of('systemctl', 'show', '-p', 'ActiveState', '--value', $service) // '') =~ m/^([a-z]+)$/m;
+    return $state // '';
+}
+
+sub running_services {
+    return grep { service_state($_) =~ m/^(?:active|reloading|refreshing)$/ } @PVE_SERVICES;
+}
+
+# Whether a service has ended or is about to: one whose old workers still run is deactivating until they are gone.
+sub service_ended {
+    my ($service) = @_;
+    return service_state($service) =~ m/^(?:inactive|failed|deactivating)$/;
+}
+
+# Starts those of the services again that ran before a change of the package and have ended since. A daemon that gets a
+# second reload while the first one starts it anew, as from logrotate, ends by the signal. systemd takes that for a
+# normal end and leaves the service stopped. A start waits for a service that is still ending. Returns the fields for
+# the answer: which services were started again, and which could not be.
+sub start_ended_services {
+    my (@services) = @_;
+
+    my @ended = grep { service_ended($_) } @services;
+    return () if !@ended;
+    for my $service (@ended) {
+        note('warning', "$service ended when PVE's daemons were reloaded; starting it again");
+        run_quietly('systemctl', 'start', $service);
+    }
+    select(undef, undef, undef, $START_WAIT);
+    my (@started, @stopped);
+    for my $service (@ended) {
+        if (service_ended($service)) {
+            note('err', "$service does not start again");
+            push @stopped, $service;
+        } else {
+            push @started, $service;
+        }
+    }
+    return (@started ? (started_services => \@started) : (), @stopped ? (stopped_services => \@stopped) : ());
+}
+
 # Whether the installed package is the version or newer. A current one is reported once PVE's API daemons have loaded
 # it, which takes some seconds after another request has installed it.
 sub package_status {
@@ -830,7 +879,7 @@ sub package_status {
 }
 
 # Installs the package on standard input with apt, which takes its dependencies from the node's Debian repositories.
-# Only the abr-pve-backup package for this node's architecture is taken.
+# Only the abr-pve-backup package for this node's architecture is taken. PVE's daemons that ran before run afterwards.
 sub install_package {
     my $data = read_input($MAX_PACKAGE, 'the package');
     my ($fh, $file) = tempfile("$PACKAGE-XXXXXXXX", DIR => "$ROOT/var/tmp", SUFFIX => '.deb', UNLINK => 1);
@@ -849,17 +898,21 @@ sub install_package {
         if ($field{Architecture} // '') ne $architecture;
     my ($version) = ($field{Version} // '') =~ m/^($DEB_VERSION)$/ or refuse('the package has an invalid version');
 
+    my @running = running_services();
     note('info', "installing $PACKAGE $version");
     local $ENV{DEBIAN_FRONTEND} = 'noninteractive';
     my $code = run_quietly('apt-get', 'install', '-y', '-q', '-o', 'DPkg::Lock::Timeout=300', $file);
     unlink($file);
-    fail("apt-get could not install $PACKAGE $version (exit code $code)") if $code != 0;
+    if ($code != 0) {
+        start_ended_services(@running);
+        fail("apt-get could not install $PACKAGE $version (exit code $code)");
+    }
     my $installed = installed_version() // '';
     fail("the node has $PACKAGE " . ($installed || 'not installed') . " after installing $version")
         if $installed ne $version;
     # The package is in place, but a backup or restore started now may still reach a worker from before it.
     my @old = wait_for_api_daemons();
-    answer({ installed => $installed, @old ? (old_workers => \@old) : () });
+    answer({ installed => $installed, @old ? (old_workers => \@old) : (), start_ended_services(@running) });
 }
 
 # The packages apt would remove as no longer needed, from its simulation of autoremove.
@@ -891,10 +944,12 @@ sub remove_package {
         if $config =~ m/^abr:\s*\S/m;
 
     my %before = map { $_ => 1 } unneeded_packages();
+    my @running = running_services();
     note('info', "removing $PACKAGE");
     local $ENV{DEBIAN_FRONTEND} = 'noninteractive';
     my @apt = ('apt-get', '-y', '-q', '-o', 'DPkg::Lock::Timeout=60');
     my $code = run_quietly(@apt, 'purge', $PACKAGE);
+    my @services = start_ended_services(@running);
     fail("apt-get could not remove $PACKAGE (exit code $code)") if $code != 0;
     my @dependencies = grep { !$before{$_} } unneeded_packages();
     if (@dependencies) {
@@ -902,7 +957,7 @@ sub remove_package {
         $code = run_quietly(@apt, 'purge', @dependencies);
         fail("apt-get could not remove @dependencies, which only $PACKAGE needed (exit code $code)") if $code != 0;
     }
-    answer({ removed => JSON::PP::true, dependencies => \@dependencies });
+    answer({ removed => JSON::PP::true, dependencies => \@dependencies, @services });
 }
 
 # ---- the node and the cluster ---------------------------------------------------------------------------------------

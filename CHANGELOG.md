@@ -171,6 +171,13 @@ All notable changes to `abr-pve-backup` are recorded here.
   `package-status` waits the same way when another request has just installed
   the package. Workers that are still there when the time is over are named in
   the answer as `old_workers` and in the syslog.
+- An install or removal of the package no longer leaves pveproxy, and with it
+  the node's API and web console, or another of PVE's daemons stopped. A daemon
+  that gets a second reload within moments of the first, as from logrotate next
+  to pve-manager's trigger, ends, and systemd does not start it again.
+  abr-node-helper's `install-package` and `remove-package` now start the daemons
+  that ran before and ended, and name them in the answer as `started_services`,
+  or as `stopped_services` when they do not start again.
 - A backup stopped from abr-core no longer leaves its VM locked `backup` with
   its fleecing images, and the guest frozen when the stop came during the guest
   agent's freeze, so that every later backup failed with "VM is locked

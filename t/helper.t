@@ -52,8 +52,9 @@ sub read_text {
 }
 
 # The stand-ins: dpkg-query reports what apt-get "installed", apt-get and dpkg-deb read the fields of a package that
-# is a text file, apt-get purges and removes packages from the lists of a scratch root, and pveum lists the tokens of
-# tokens.json and logs what it removes.
+# is a text file, apt-get purges and removes packages from the lists of a scratch root and ends the services that
+# reload-ends names, as name or name=state, systemctl keeps the state of each service in a file of services/, and pveum
+# lists the tokens of tokens.json and logs what it removes.
 write_text("$ROOT/bin/dpkg-query", <<'EOF', 0755);
 #!/bin/sh
 root=$(dirname "$0")/..
@@ -81,6 +82,12 @@ root=$(dirname "$0")/..
 echo "apt-get $*" >> "$root/apt.log"
 for file; do :; done
 case " $* " in
+*" install "* | *" purge abr-pve-backup "*)
+    for service in $(cat "$root/reload-ends" 2>/dev/null); do
+        echo "$service" | { IFS== read -r name state; echo "${state:-inactive}" > "$root/services/$name"; }
+    done ;;
+esac
+case " $* " in
 *" -s -q autoremove "*)
     # What autoremove would take: unneeded, to which a purge adds the dependencies in brought-in.
     [ -f "$root/unneeded" ] && sed 's/.*/Remv & [1.0-1]/' "$root/unneeded"
@@ -104,6 +111,19 @@ mkdir -p "$root/usr/share/perl5/PVE/Storage/Custom"
 rm -f "$root/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm"
 echo "package PVE::Storage::Custom::AbrPlugin;" > "$root/usr/share/perl5/PVE/Storage/Custom/AbrPlugin.pm"
 echo "Setting up abr-pve-backup"
+EOF
+write_text("$ROOT/bin/systemctl", <<'EOF', 0755);
+#!/bin/sh
+root=$(dirname "$0")/..
+for service; do :; done
+case "$1" in
+show) cat "$root/services/$service" 2>/dev/null || echo inactive ;;
+start)
+    echo "$service" >> "$root/started.log"
+    [ -f "$root/services/$service.broken" ] && { echo failed > "$root/services/$service"; exit 1; }
+    echo active > "$root/services/$service" ;;
+*) exit 2 ;;
+esac
 EOF
 # pvesh lists the storages of storages.json, and pvesm logs what it is asked to do.
 write_text("$ROOT/bin/pvesh", <<'EOF', 0755);
@@ -320,6 +340,62 @@ subtest 'the answer about the package waits until PVE\'s daemons have loaded it'
 
     File::Path::remove_tree(map { "$ROOT/proc/$_" } qw(4101 4102 4103 4104 4111 4112 4113 4121 4122));
     unlink("$ROOT/proc/uptime");
+};
+
+# The services as systemd has them, and the ones that end in the reload the next apt-get causes.
+sub services {
+    my ($states, @ending) = @_;
+
+    File::Path::remove_tree("$ROOT/services");
+    unlink("$ROOT/started.log");
+    make_path("$ROOT/services");
+    write_text("$ROOT/services/$_", "$states->{$_}\n") for keys %$states;
+    write_text("$ROOT/reload-ends", join(' ', @ending));
+}
+
+subtest 'a daemon of PVE that ends in the reload after an install is started again' => sub {
+    my $package = "Package: abr-pve-backup\nArchitecture: amd64\nVersion: 0.1.7\n";
+    my %running = map { $_ => 'active' } qw(pvedaemon pvestatd pveproxy spiceproxy pvescheduler);
+
+    services(\%running);
+    is_deeply(answer_of($package, 'install-package'), { installed => '0.1.7' }, 'nothing to say when all stay up');
+    is(read_text("$ROOT/started.log"), undef, 'and nothing is started');
+
+    services(\%running, 'pveproxy', 'pvestatd');
+    is_deeply(answer_of($package, 'install-package'),
+              { installed => '0.1.7', started_services => ['pvestatd', 'pveproxy'] },
+              'the answer names the ones that ended');
+    is(read_text("$ROOT/started.log"), "pvestatd\npveproxy\n", 'which were started, and no other');
+
+    services({ %running, pveproxy => 'inactive', pvestatd => 'failed' }, 'pveproxy', 'pvestatd');
+    is_deeply(answer_of($package, 'install-package'), { installed => '0.1.7' }, 'one that did not run before is left');
+    is(read_text("$ROOT/started.log"), undef, 'as it was');
+
+    services(\%running, 'pveproxy=deactivating');
+    is_deeply(answer_of($package, 'install-package')->{started_services}, ['pveproxy'],
+              'one that is still ending, as its old workers run, is started too');
+
+    services({ %running, pveproxy => 'reloading' }, 'pveproxy');
+    is_deeply(answer_of($package, 'install-package')->{started_services}, ['pveproxy'],
+              'one that was being reloaded when the install began ran before');
+
+    services(\%running, 'pveproxy', 'pvescheduler');
+    write_text("$ROOT/services/pveproxy.broken", '');
+    is_deeply(answer_of($package, 'install-package'),
+              { installed => '0.1.7', started_services => ['pvescheduler'], stopped_services => ['pveproxy'] },
+              'one that does not start again is named as stopped');
+
+    services(\%running, 'pveproxy');
+    is((helper("${package}FAIL\n", 'install-package'))[0], 1, 'an install that fails');
+    is(read_text("$ROOT/started.log"), "pveproxy\n", 'has it started again too');
+
+    services(\%running, 'pveproxy');
+    is_deeply(answer_of(undef, 'remove-package'),
+              { removed => JSON::PP::true, dependencies => [], started_services => ['pveproxy'] },
+              'and so has the removal of the package');
+
+    services({});
+    answer_of($package, 'install-package');
 };
 
 subtest 'the package a failed setup installed goes with what only it needed' => sub {

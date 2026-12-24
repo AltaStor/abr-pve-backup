@@ -117,7 +117,7 @@ later, so the key can install the package there. The package carries the copy ab
 | --- | --- |
 | `version` | The helper's version, the installed package's, and whether sshd runs it as the forced command |
 | `package-status VERSION` | Whether the installed package is `VERSION` or newer, compared as dpkg does, see below |
-| `install-package` | Installs the package on standard input with `apt-get`, only `abr-pve-backup` for the node's architecture, and answers once PVE's daemons have loaded it |
+| `install-package` | Installs the package on standard input with `apt-get`, only `abr-pve-backup` for the node's architecture, and answers once PVE's daemons have loaded it, with those that ended in their reload started again |
 | `remove-package` | Takes back the package a failed setup installed: purges it and the dependencies only it needed, which its removal leaves unneeded; refused while the cluster has a storage of type `abr` |
 | `put-run NAME` | Writes the run file on standard input to `/run/abr/NAME`, mode 0600, by a rename |
 | `get-result NAME` | Prints `/run/abr/NAME`, a result file; exit code 3 when there is none |
@@ -153,6 +153,13 @@ hours. `package-status` waits the same way for a current package, as when a back
 it on the node. The wait ends at the latest 60 s after the plugin was put in place, and workers that are still there
 then are named in the answer as `old_workers` and in the syslog. A request to PVE's API, such as the storage's
 status, could not tell whether the next one reaches a new worker.
+
+A daemon that gets a second reload within moments of the first, as from logrotate, ends by the signal. systemd takes
+that for a normal end and does not start it again, so without pveproxy the node's API and web console stay down.
+`install-package` notes which of pvedaemon, pvestatd, pveproxy, spiceproxy and pvescheduler run before the install, and
+starts those that ended. The answer names them as `started_services`, and as `stopped_services` those that did not start
+again. A daemon that did not run before is left as it was. `remove-package`, whose removal causes the same reload, does
+the same.
 
 **The secrets of a run.** abr-core leaves the secrets out of the run file. It runs `hand-secrets BASE` and writes them
 on its standard input as one JSON line, `{"key": ..., "secret_key": ..., "smb_password": ...}`, keeping the SSH
