@@ -80,6 +80,9 @@ All notable changes to `abr-pve-backup` are recorded here.
   folder its group may write into, as abr-core uses for the root of an SMB
   repository that an admin shares by hand. The provider does not run it, and
   its backups and restores work as before.
+- A full backup spends less CPU time on the empty parts of a disk that the
+  server does not report as empty. The package takes abr-disk-tools 9e062e2,
+  which looks for them 8 bytes at a time.
 
 ### Fixed
 
