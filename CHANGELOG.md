@@ -2,7 +2,11 @@
 
 All notable changes to `abr-pve-backup` are recorded here.
 
-## Unreleased
+## v26.12 (2026-12-25)
+
+The first release, with AltaStor Backup & Replication 26.12. The package's own
+version is 1.0.28. The backup server installs it on the nodes of a Proxmox VE 9
+cluster.
 
 ### Added
 
@@ -239,9 +243,6 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ### Security
 
-- The key of an encrypted backup is stretched with Argon2id before it
-  protects the backup's data key, where one unsalted SHA-256 let whoever had
-  a copy of a repository guess keys fast. The package takes abr-disk-tools
-  bbc8823 for it. Backups written before are restored as before. The package
-  up to 1.0.26 cannot restore the new backups and says that the key does not
-  decrypt them.
+- The key of an encrypted backup goes through Argon2id, with a salt of each
+  backup's own, before it protects the backup's data key. A key is so slow to
+  guess for whoever has a copy of a repository.
