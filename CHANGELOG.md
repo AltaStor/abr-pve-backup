@@ -90,6 +90,12 @@ cluster.
 
 ### Fixed
 
+- A backup to an SMB or file repository whose `abr-nbd-tool` was killed
+  outright, as by a node that crashes or loses power, left an empty index
+  beside a part of the data, and a listing of the repository showed it as a
+  backup that did not open. The package takes abr-disk-tools 4a848b8, which
+  gives an index its name only when the backup is complete, and flushes the
+  data and the index before it reports the backup as written.
 - The node helper's `cluster-info` named no node on a node that is not in
   a cluster, where `/etc/pve/.members` has no `nodelist`. abr-core's rescan
   then never read the certificate such a node serves its API with in place
