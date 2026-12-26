@@ -5,7 +5,7 @@ All notable changes to `abr-pve-backup` are recorded here.
 ## v26.12 (2026-12-25)
 
 The first release, with AltaStor Backup & Replication 26.12. The package's own
-version is 1.0.28. The backup server installs it on the nodes of a Proxmox VE 9
+version is 1.0.29. The backup server installs it on the nodes of a Proxmox VE 9
 cluster.
 
 ### Added
@@ -90,6 +90,12 @@ cluster.
 
 ### Fixed
 
+- The node helper's `cluster-info` named no node on a node that is not in
+  a cluster, where `/etc/pve/.members` has no `nodelist`. abr-core's rescan
+  then never read the certificate such a node serves its API with in place
+  of the default one, `pveproxy-ssl.pem`, and refused the node's API.
+  The helper now names that node alone, by `nodename`, with its SSH host
+  keys and its certificate.
 - A backup to S3 whose name was taken could delete the index of the backup
   stored there, when the server failed to answer the check of the name, for
   example under load. The package's `abr-nbd-tool` takes abr-disk-tools

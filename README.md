@@ -128,7 +128,7 @@ later, so the key can install the package there. The package carries the copy ab
 | `hand-secrets BASE` | Keeps the run's secrets and hands them once to its task, see below |
 | `check-repository` | Whether this node reaches the repository on standard input, with its secrets, see below |
 | `nbd-devices` | `nbds_max` of the `nbd` module and how many devices are in use |
-| `cluster-info` | `/etc/pve/.members`, each member's `ssh_known_hosts` and `pveproxy-ssl.pem`, the root CA, the node's public SSH host keys |
+| `cluster-info` | `/etc/pve/.members`, each member's `ssh_known_hosts` and `pveproxy-ssl.pem`, the root CA, the node's public SSH host keys; a node that is not in a cluster is the only member |
 | `remove-token INVENTORY` | Removes the inventory's token `abr@pve!altastor-<id>` with `pveum` |
 | `remove-key INVENTORY` | Removes the line marked `altastor-inventory:<id>` from the shared `authorized_keys` |
 | `update-helper` | Replaces the helper with the script on standard input, which must compile and answer `version` first; the old one stays as `abr-node-helper.previous` |

@@ -970,12 +970,15 @@ sub nbd_devices {
 
 # What a rescan reads of the cluster: its members, the SSH host keys PVE keeps for each node, the cluster's root CA,
 # each node's own API certificate, and this node's SSH host keys. All of it is public.
+# A node that is not in a cluster has no list of members: it is then the only node, under the name pmxcfs gives it.
 sub cluster_info {
     my $members_text = read_file("$ROOT/etc/pve/.members") // fail('there is no /etc/pve/.members');
     my $members = eval { JSON::PP->new->utf8->decode($members_text) };
     fail('/etc/pve/.members is not JSON') if ref($members) ne 'HASH';
+    my @names = ref($members->{nodelist}) eq 'HASH' ? sort keys %{ $members->{nodelist} } : ();
+    @names = ($members->{nodename}) if !@names && defined($members->{nodename}) && !ref($members->{nodename});
     my %nodes;
-    for my $name (sort keys %{ $members->{nodelist} // {} }) {
+    for my $name (@names) {
         my ($node) = $name =~ m/^($NODE_NAME)$/ or next;
         $nodes{$node} = {
             ssh_known_hosts => read_file("$ROOT/etc/pve/nodes/$node/ssh_known_hosts"),

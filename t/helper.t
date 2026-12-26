@@ -465,6 +465,16 @@ subtest 'the node and the cluster' => sub {
     is_deeply($info->{nodes}->{node2}, { ssh_known_hosts => undef, pveproxy_ssl_pem => undef }, 'or none');
     is($info->{root_ca}, "CA\n", 'the root CA');
     is($info->{host_keys}, "ssh-ed25519 AAAAH root\@node1\n", 'this node\'s public host keys, not its private ones');
+
+    # A node outside a cluster has no list of members, only its own name.
+    write_text("$ROOT/etc/pve/.members", encode_json({ nodename => 'node1', version => 0 }));
+    $info = answer_of(undef, 'cluster-info');
+    is_deeply($info->{nodes}, { node1 => { ssh_known_hosts => "node1 ssh-ed25519 AAAA1\n", pveproxy_ssl_pem => "CERT1\n" } },
+              'a node that is not in a cluster is the only member, with its host keys and certificate');
+    write_text("$ROOT/etc/pve/.members", encode_json({ nodename => 'node1', nodelist => { node2 => {} } }));
+    is_deeply([keys %{ answer_of(undef, 'cluster-info')->{nodes} }], ['node2'], 'a list of members counts alone');
+    write_text("$ROOT/etc/pve/.members", encode_json({ nodename => 'x/../y', version => 0 }));
+    is_deeply(answer_of(undef, 'cluster-info')->{nodes}, {}, 'a name that is no node name gives no member');
 };
 
 subtest 'the run files of a backup server with a storage of its own' => sub {
