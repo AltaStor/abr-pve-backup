@@ -96,6 +96,10 @@ cluster.
   backup that did not open. The package takes abr-disk-tools 4a848b8, which
   gives an index its name only when the backup is complete, and flushes the
   data and the index before it reports the backup as written.
+- A restore from S3 could fail with "Failed to flush response stream" when the
+  storage answered a small read with a temporary error, such as `503 SlowDown`
+  under load, which was not tried again. The package takes abr-disk-tools
+  b2262a4, which tries a read of any size again.
 - The node helper's `cluster-info` named no node on a node that is not in
   a cluster, where `/etc/pve/.members` has no `nodelist`. abr-core's rescan
   then never read the certificate such a node serves its API with in place
