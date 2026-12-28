@@ -605,7 +605,8 @@ sub serve_disk {
         push @pipes, $reader;
         $fds{$name} = $fd;
     }
-    my $cmd = nbdkit_command($run, socket => "$base.sock", pidfile => "$base.pid", chain => $source->{chain}, %fds);
+    my $cmd = nbdkit_command($run, socket => "$base.sock", pidfile => "$base.pid", chain => $source->{chain},
+                             index_digests => $source->{index_digests}, %fds);
     my $env = {};
     if ($repository->{smb}) {
         my ($reader, $fd) = secret_pipe($secrets->{smb_password});

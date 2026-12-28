@@ -47,6 +47,7 @@ our %PATTERN = (
     device => qr/^(drive-[a-z]+[0-9]+(?:-backup)?)$/,
     name => qr/^($NAME)$/,
     chain_name => qr/^($NAME(?:\/$NAME){0,7})$/,
+    index_digest => qr/^([0-9a-f]{64})$/,
     archive => qr/^(backup\/[0-9]{3,9}\/qemu-[0-9]{1,12})$/,
     mode => qr/^(file|s3)$/,
     relative => qr/^((?:$SEGMENT(?:\/$SEGMENT)*)?)$/,
@@ -212,6 +213,26 @@ sub chain_entry {
     return $clean;
 }
 
+#
+# The digests of the indexes of a chain's backups, in the chain's order, for nbdkit-abr-plugin: undef for a backup whose
+# digest was not recorded. Answers undef when the run file gives none.
+#
+sub index_digests {
+    my ($device, $digests, $count) = @_;
+
+    return undef if !defined($digests);
+    die "run file: disks.$device.index_digests must hold a digest or null for each backup of the chain\n"
+        if ref($digests) ne 'ARRAY' || @$digests != $count;
+    return [map {
+        my $clean;
+        if (defined($_)) {
+            ($clean) = "$_" =~ $PATTERN{index_digest}
+                or die "run file: disks.$device.index_digests has an invalid digest\n";
+        }
+        $clean;
+    } @$digests];
+}
+
 sub load_disks {
     my ($data, $kind) = @_;
 
@@ -234,6 +255,7 @@ sub load_disks {
             $result->{$device} = {
                 size => integer($data, "disks.$device.size", 1),
                 chain => [map { chain_entry($device, $_) } @$chain],
+                index_digests => index_digests($device, $disks->{$device}->{index_digests}, scalar(@$chain)),
             };
         }
     }

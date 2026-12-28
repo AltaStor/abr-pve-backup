@@ -137,6 +137,8 @@ sub nbdkit_command {
                'folder=' . folder($repository));
     push @cmd, "path=$repository->{path}" if length($repository->{path});
     push @cmd, 'chain=' . join(',', @{ $disk{chain} });
+    my @digests = @{ $disk{index_digests} // [] };
+    push @cmd, 'index-digest=' . join(',', map { $_ // '-' } @digests) if grep { defined($_) } @digests;
     push @cmd, "key=-$disk{key_fd}" if defined($disk{key_fd});
 
     if (my $s3 = $repository->{s3}) {

@@ -87,7 +87,7 @@ older provider cannot safely ignore raises `version`, and a provider refuses ver
 | `archive` | restore | The restored volume without the storage ID, `backup/<vmid>/qemu-<ctime>` |
 | `target_vmid` | restore | The VM the task restores to |
 | `guest_config`, `firewall_config` | restore | The texts the backup's result file reported; `firewall_config` may be null. abr-core may change the guest config for the restore, see below |
-| `disks.<device>` | restore | `size` in bytes, and `chain`: backup names with the full first and the newest last |
+| `disks.<device>` | restore | `size` in bytes, `chain`: backup names with the full first and the newest last, and optionally `index_digests`, see below |
 
 **Devices.** Disks are keyed by the QEMU drive ID that PVE uses as the NBD export name: `drive-<config key>`, such as
 `drive-scsi0` or `drive-efidisk0`, and `drive-tpmstate0-backup` for the TPM state. A backup run file lists every disk
@@ -114,6 +114,11 @@ provider looks for none.
 `<session>/<name>`, when the backups of a disk lie in the folders of several sessions. Each disk has a chain of its
 own, which starts at its newest full backup, since one session may hold full backups of some disks and incrementals of
 others.
+
+**Index digests.** `index_digests` holds, for each backup of `chain` in its order, the `index_digest` that abr-nbd-tool
+reported when it wrote the backup, or null when abr-core has none recorded. nbdkit-abr-plugin compares them with the
+indexes it opens, and refuses the disk before PVE reads any of it when one differs: the index was changed, or the files
+of another backup took the place of the right ones. A provider before 1.0.30 ignores the field.
 
 **Guest config of a restore.** PVE restores the VM from the guest config the provider returns, so abr-core changes it
 for the restore it starts: the `name` of a new VM, the bridge and `link_down` of each `net<N>` line, and the storage of
@@ -232,7 +237,7 @@ Restore, one nbdkit process per disk, attached as a kernel NBD device because qe
 
 ```
 nbdkit -f -r -U <socket> -P <pidfile> --exit-with-parent /usr/lib/abr/nbdkit-abr-plugin.so \
-    folder=<folder> [path=<path>] chain=<name>,<name>,... [key=-<fd>] \
+    folder=<folder> [path=<path>] chain=<name>,<name>,... [index-digest=<digest>,-,...] [key=-<fd>] \
     [mode=s3 endpoint=<url> region=<region> access-key=<key> secret-key=-<fd> path-style=<bool> verify-tls=<bool>]
 nbd-client -u <socket> /dev/nbdN -readonly
 ```

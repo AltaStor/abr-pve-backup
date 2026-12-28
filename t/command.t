@@ -137,6 +137,13 @@ subtest 'nbdkit for a restore' => sub {
 
     $cmd = nbdkit_command($smb, socket => '/run/abr/r.sock', pidfile => '/run/abr/r.pid', chain => ['full']);
     is(line([@$cmd[9 .. $#$cmd]]), 'folder=/run/abr/mnt/abr/repo chain=full', 'SMB: the folder under the mount');
+
+    my ($full, $inc) = ('a' x 64, 'b' x 64);
+    my %chain = (socket => '/run/abr/r.sock', pidfile => '/run/abr/r.pid', chain => ['full', 'inc1', 'inc2']);
+    $cmd = nbdkit_command($smb, %chain, index_digests => [$full, undef, $inc]);
+    is($cmd->[-1], "index-digest=$full,-,$inc", 'the digests of the indexes, and a dash for a backup without one');
+    $cmd = nbdkit_command($smb, %chain, index_digests => [undef, undef, undef]);
+    is($cmd->[-1], 'chain=full,inc1,inc2', 'nothing to compare when no backup has a digest');
 };
 
 done_testing();

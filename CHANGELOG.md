@@ -4,6 +4,16 @@ All notable changes to `abr-pve-backup` are recorded here.
 
 ## Unreleased
 
+### Added
+
+- A restore compares the index of each backup in the chain with the SHA-256
+  that `abr-nbd-tool` reported when it wrote the backup. The run file of a
+  restore may name them as `index_digests`, the provider hands them to
+  `nbdkit-abr-plugin`, and a disk whose index was changed, or replaced by that of
+  another backup, is refused before PVE reads any of it. Such a restore ended
+  well before and wrote wrong data. Points of earlier versions have no digest and
+  are restored as before. The package takes abr-disk-tools 0cb84a5.
+
 ### Changed
 
 - Restores and file-level restores from S3 take fewer requests: stored blocks

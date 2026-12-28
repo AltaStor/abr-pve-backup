@@ -26,7 +26,7 @@
     }
   },
   "disks": {
-    "drive-efidisk0": { "size": 540672, "chain": ["20261116T210000/vm9002-efidisk0", "20261117T210000/vm9002-efidisk0"] },
+    "drive-efidisk0": { "size": 540672, "chain": ["20261116T210000/vm9002-efidisk0", "20261117T210000/vm9002-efidisk0"], "index_digests": [null, "5f0c9f0c1c1a4d0c8f5ab2a4d3a0b7f6c2e18d9b34f7a6051e2d3c4b5a697887"] },
     "drive-scsi0": { "size": 5368709120, "chain": ["vm9002-scsi0-20261117T210000"] },
     "drive-tpmstate0-backup": { "size": 4194304, "chain": ["vm9002-tpmstate0-20261117T210000"] }
   },

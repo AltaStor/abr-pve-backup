@@ -106,6 +106,11 @@ subtest 'the restore example: S3 repository and chains' => sub {
               ['20261116T210000/vm9002-efidisk0', '20261117T210000/vm9002-efidisk0'],
               'a chain across session folders, oldest first');
     is_deeply($run->{disks}->{'drive-scsi0'}->{chain}, ['vm9002-scsi0-20261117T210000'], 'a chain of one backup');
+    my $digests = $run->{disks}->{'drive-efidisk0'}->{index_digests};
+    is_deeply($digests, [undef, '5f0c9f0c1c1a4d0c8f5ab2a4d3a0b7f6c2e18d9b34f7a6051e2d3c4b5a697887'],
+              'the digests of the indexes, where one was recorded');
+    ok(!tainted($digests->[1]), 'a digest is untainted');
+    is($run->{disks}->{'drive-scsi0'}->{index_digests}, undef, 'a disk without digests');
     like($run->{guest_config}, qr/^bios: ovmf\n/, 'guest config');
     is($run->{firewall_config}, undef, 'no firewall config');
     ok(!tainted($run->{disks}->{'drive-efidisk0'}->{chain}->[1]), 'chain names are untainted');
@@ -219,6 +224,16 @@ subtest 'values' => sub {
     refused('a chain that holds an object',
             changed($restore, sub { $_[0]->{disks}->{'drive-scsi0'}->{chain} = [{ name => 'x' }] }), 'restore',
             qr/disks\.drive-scsi0\.chain must hold backup names/);
+    for my $digests ('a' x 64, [], ['a' x 64, 'b' x 64]) {
+        refused('digests that are not one for each backup',
+                changed($restore, sub { $_[0]->{disks}->{'drive-scsi0'}->{index_digests} = $digests }), 'restore',
+                qr/drive-scsi0\.index_digests must hold a digest or null for each backup of the chain/);
+    }
+    for my $digest ('', '-', 'A' x 64, 'a' x 63, ('a' x 64) . ',b', ['a' x 64]) {
+        refused("a digest like '$digest'",
+                changed($restore, sub { $_[0]->{disks}->{'drive-scsi0'}->{index_digests} = [$digest] }), 'restore',
+                qr/drive-scsi0\.index_digests has an invalid digest/);
+    }
     refused('an S3 repository with an SMB share', changed($restore, sub {
         $_[0]->{repository}->{smb} = { share => '//server/share', username => 'u' } }), 'restore',
         qr/smb goes with mode file/);
