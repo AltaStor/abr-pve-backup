@@ -2,6 +2,17 @@
 
 All notable changes to `abr-pve-backup` are recorded here.
 
+## Unreleased
+
+### Changed
+
+- Restores and file-level restores from S3 take fewer requests: stored blocks
+  that lie next to each other are read with one request of up to 4 MiB, where
+  each was a request of its own, often for 40 to 60 KiB. Reading a disk through
+  nbdkit over a link of 56 ms took 7 s in place of 24 s in the lab, and 15 s in
+  place of 30 s in the mode of file-level restores. `verify` and synthetic fulls
+  on S3 gain by the same. The package takes abr-disk-tools b681836.
+
 ## v26.12 (2026-12-25)
 
 The first release, with AltaStor Backup & Replication 26.12. The package's own
