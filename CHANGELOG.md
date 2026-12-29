@@ -13,6 +13,10 @@ All notable changes to `abr-pve-backup` are recorded here.
   another backup, is refused before PVE reads any of it. Such a restore ended
   well before and wrote wrong data. Points of earlier versions have no digest and
   are restored as before. The package takes abr-disk-tools 0cb84a5.
+- The task log of a backup says how much each disk is going to read before its
+  progress starts, as `drive-scsi0: Data to read: N bytes in M range(s)`: the
+  dirty blocks of an incremental, or the data of a full. The package takes
+  abr-disk-tools a001393.
 
 ### Changed
 

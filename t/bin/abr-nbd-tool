@@ -60,5 +60,6 @@ case $name in *fail*)
     printf '{\n  "command": "backup",\n  "status": "error",\n  "error": "the NBD export offers no dirty bitmap '"'x'"'"\n}\n'
     exit 1 ;;
 esac
+echo "Data to read: 1048576 bytes in 1 range(s)"
 for p in 0 5 10 15 50 100; do echo "$p%"; done
 printf '{\n  "command": "backup",\n  "status": "ok",\n  "name": "%s",\n  "raw_data_size": 1048576,\n  "stored_data_size": 4096\n}\n' "$name"

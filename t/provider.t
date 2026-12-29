@@ -134,6 +134,8 @@ subtest 'a backup of three disks' => sub {
     is_deeply(read_lines("$dir/keys-vm9002-efidisk0"), ['key'], 'but on standard input');
     unlike(join(' ', @{ read_lines("$dir/args-vm9002-scsi0") }), qr/--type/, 'the full has no type');
 
+    ok((grep { $_ eq 'info: drive-scsi0: Data to read: 1048576 bytes in 1 range(s)' } @logged),
+        'the amount of data to read goes to the task log');
     ok((grep { $_ eq 'info: drive-scsi0: 50%' } @logged), 'progress goes to the task log');
     ok(!(grep { $_ eq 'info: drive-scsi0: 5%' } @logged), 'every ten percent');
 
