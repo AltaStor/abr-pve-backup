@@ -27,6 +27,14 @@ All notable changes to `abr-pve-backup` are recorded here.
   place of 30 s in the mode of file-level restores. `verify` and synthetic fulls
   on S3 gain by the same. The package takes abr-disk-tools b681836.
 
+### Fixed
+
+- A backup to S3 or a restore from it failed when the storage was busy or out of
+  reach for a few seconds. Reads and uploads are now tried again for about 45
+  seconds: with an outage of 20 seconds in the lab both went on, and the data was
+  the same. When the storage stays down, the task fails after that time. The
+  package takes abr-disk-tools 1fdfd47.
+
 ## v26.12 (2026-12-25)
 
 The first release, with AltaStor Backup & Replication 26.12. The package's own
