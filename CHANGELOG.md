@@ -42,6 +42,10 @@ All notable changes to `abr-pve-backup` are recorded here.
 - A tool that did not end when another disk of the VM had failed is killed after
   60 seconds, as after a stop. One that a share of the node holds even then is no
   longer waited for.
+- A backup to a slow share could be silent for minutes at the end of a disk, while
+  the node sent what it had kept in memory. The backup is now sent while it is
+  written, and at most 64 MiB are left for the end, so the new limit does not stop
+  such a disk. The package takes abr-disk-tools d7ba048.
 
 ## v26.12 (2026-12-25)
 
