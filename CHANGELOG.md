@@ -46,6 +46,9 @@ All notable changes to `abr-pve-backup` are recorded here.
   the node sent what it had kept in memory. The backup is now sent while it is
   written, and at most 64 MiB are left for the end, so the new limit does not stop
   such a disk. The package takes abr-disk-tools d7ba048.
+- A backup whose index claims more records than its file holds is refused before
+  memory is taken for them, which could be up to 128 GiB of the node. The package
+  takes abr-disk-tools 2abfcde.
 
 ## v26.12 (2026-12-25)
 
