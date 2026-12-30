@@ -47,8 +47,9 @@ All notable changes to `abr-pve-backup` are recorded here.
   written, and at most 64 MiB are left for the end, so the new limit does not stop
   such a disk. The package takes abr-disk-tools d7ba048.
 - A backup whose index claims more records than its file holds is refused before
-  memory is taken for them, which could be up to 128 GiB of the node. The package
-  takes abr-disk-tools 2abfcde.
+  memory is taken for them, which could be up to 128 GiB of the node. The same goes
+  for an index that was only made longer, as a sparse file. The package takes
+  abr-disk-tools 7cccb8d.
 
 ## v26.12 (2026-12-25)
 
