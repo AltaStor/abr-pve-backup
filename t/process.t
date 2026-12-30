@@ -33,6 +33,7 @@ sub run {
             $seen{ $job->{label} }->{error} = $error;
             $seen{ $job->{label} }->{ended} = time();
             $seen{ $job->{label} }->{stopped_by} = $job->{stopped_by};
+            $seen{ $job->{label} }->{$_} = $job->{$_} for qw(silent held);
             return $opts{done} ? $opts{done}->($job, $status) : 1;
         },
         skipped => sub { $seen{ $_[0]->{label} }->{skipped} = $_[2] // $_[1] },
@@ -95,6 +96,57 @@ subtest 'a failed job stops the others' => sub {
     is($seen->{fails}->{stopped_by}, undef, 'the failed job was not stopped');
     is($seen->{queued}->{skipped}, 'fails', 'the queued job never started, and knows why');
     ok(time() - $start < 5, 'without waiting for the slow job');
+};
+
+subtest 'a job without progress is ended, and one that gets on is not' => sub {
+    my $hangs = 'trap "echo cleaning up; exit 1" TERM; echo 28%; echo warning >&2; while :; do sleep 0.1; done';
+    my $slow = 'for percent in 20 40 60 80 100; do sleep 0.5; echo $percent%; done';
+    my $start = time();
+    my $seen = run([shell('hangs', $hangs, progress_timeout => 1), shell('slow', $slow, progress_timeout => 1)],
+                   limit => 2);
+    is($seen->{hangs}->{silent}, 1, 'the hung job was silent for a second');
+    is($seen->{hangs}->{status} >> 8, 1, 'and ended on SIGTERM');
+    is_deeply($seen->{hangs}->{stdout}, ['28%', 'cleaning up'], 'with time to clean up');
+    is($seen->{slow}->{status}, 0, 'the slow one ran to its end, longer than the limit');
+    is($seen->{slow}->{silent}, undef, 'and was never silent for so long');
+    ok(time() - $start < 5, 'without a wait for more');
+};
+
+subtest 'a job without progress that ignores SIGTERM is killed, and stops the others' => sub {
+    local $PVE::BackupProvider::Plugin::Abr::Process::STOP_KILL = 1;
+    my $seen = run([shell('hangs', 'trap "" TERM; sleep 30', progress_timeout => 1), shell('slow', 'sleep 30'),
+                    shell('queued', 'echo never')],
+                   limit => 2, done => sub { my ($job, $status) = @_; return $status == 0 });
+    is($seen->{hangs}->{status} & 127, 9, 'killed');
+    is($seen->{slow}->{stopped_by}, 'hangs', 'the other job was stopped because of it');
+    is($seen->{queued}->{skipped}, 'hangs', 'and the queued one never started');
+};
+
+subtest 'a job that another one stops and that ignores it is killed too' => sub {
+    local $PVE::BackupProvider::Plugin::Abr::Process::STOP_KILL = 1;
+    my $start = time();
+    my $seen = run([shell('fails', 'sleep 0.3; exit 1'), shell('stuck', 'trap "" TERM; sleep 30')],
+                   limit => 2, done => sub { my ($job, $status) = @_; return $status == 0 });
+    is($seen->{stuck}->{status} & 127, 9, 'killed');
+    is($seen->{stuck}->{stopped_by}, 'fails', 'and it knows which job stopped it');
+    ok(time() - $start < 10, 'after the kill time');
+};
+
+# No test can hold a process in the kernel, so the signal that would end the job is kept from it.
+subtest 'a job that does not even end when it is killed is given up' => sub {
+    local $PVE::BackupProvider::Plugin::Abr::Process::STOP_KILL = 0.5;
+    local $PVE::BackupProvider::Plugin::Abr::Process::KILLED_WAIT = 0.5;
+    my $pid;
+    my $seen = do {
+        no warnings 'redefine';
+        local *PVE::BackupProvider::Plugin::Abr::Process::send_signal = sub { $pid = $_[1] if $_[0] eq 'KILL' };
+        run([shell('held', 'echo 1%; exec sleep 30', progress_timeout => 1)]);
+    };
+    ok($seen->{held}->{held}, 'the job is known to be held');
+    is($seen->{held}->{status}, 9, 'with SIGKILL as its status');
+    is($seen->{held}->{silent}, 1, 'and the reason it was ended for');
+    kill('KILL', $pid) if $pid;
+    is(waitpid($pid, 0), $pid, 'while it still ran');
 };
 
 # The first job ends by itself while its output stays open, so the second one's failure comes before its end is handled.

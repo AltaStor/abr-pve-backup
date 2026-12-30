@@ -108,6 +108,16 @@ sub describe_repository {
     return join('/', grep { length } $where, $repository->{path});
 }
 
+# Why a tool was ended that reported no progress. It does not tell whether the repository or the VM's disk kept it
+# waiting, so the message names both.
+sub tool_silent {
+    my ($repository, $seconds, $percent) = @_;
+
+    my $done = defined($percent) ? " with the disk $percent% done" : '';
+    return "abr-nbd-tool made no progress for $seconds seconds$done, so it was stopped: check "
+        . describe_repository($repository) . ", the network to it, and the storage of the VM's disk";
+}
+
 # abr-nbd-tool and nbdkit-abr-plugin come from one build of abr-disk-tools; different versions mean a broken
 # installation. Returns the version.
 sub check_binaries {
@@ -300,6 +310,7 @@ sub tool_line {
     } elsif ($job->{json} || $line =~ m/^\{/) {
         push @{ $job->{json} }, $line;
     } elsif ($line =~ m/^([0-9]{1,3})%$/) {
+        $job->{percent} = $1;
         return if $1 < $job->{progress} + 10;
         $job->{progress} = $1;
         $self->info('info', "$device: $1%");
@@ -335,6 +346,11 @@ sub tool_done {
         $disk->{status} = 'ok';
         $self->info('info', sprintf('%s: %s backup %s, %d bytes read, %d stored', $device, $disk->{kind},
             $disk->{name}, $tool->{raw_data_size} // 0, $tool->{stored_data_size} // 0));
+    } elsif (defined($job->{silent}) && !$job->{stopped}) {
+        $disk->{status} = 'error';
+        $disk->{error} = tool_silent($state->{run}->{repository}, $job->{silent}, $job->{percent});
+        $state->{cause} //= $device;
+        $self->info('err', "$device: $disk->{error}");
     } elsif (defined($job->{stopped_by})) {
         $self->disk_stopped($job, 'stopped', $job->{stopped_by});
     } elsif ($job->{stopped}) {
@@ -348,6 +364,8 @@ sub tool_done {
         $state->{cause} //= $device;
         $self->info('err', "$device: $reason");
     }
+    $self->info('warn', "$device: abr-nbd-tool (PID $job->{pid}) was killed but does not end: the node still waits for a"
+        . ' share or a disk it uses') if $job->{held};
     write_result($state->{result_file}, $state->{result});
     return $disk->{status} eq 'ok';
 }
@@ -386,6 +404,7 @@ sub backup_vm {
             disk => $disk,
             input => $keys,
             progress => -10,
+            progress_timeout => $run->{disks}->{$device}->{progress_timeout},
             prepare => sub {
                 my ($job) = @_;
                 $disk->{status} = 'running';

@@ -247,6 +247,7 @@ sub load_disks {
                 name => value($data, "disks.$device.name", 'name'),
                 bitmap => value($data, "disks.$device.bitmap", 'bitmap'),
                 size => integer($data, "disks.$device.size", 1, undef, 1),
+                progress_timeout => integer($data, "disks.$device.progress_timeout", 1, undef, 1),
             };
         } else {
             my $chain = $disks->{$device}->{chain};

@@ -18,20 +18,27 @@ use warnings;
 use Exporter qw(import);
 use Fcntl qw(F_GETFD F_SETFD FD_CLOEXEC);
 use IO::Select;
-use POSIX qw(SIGHUP SIGINT SIGQUIT SIGTERM SIG_BLOCK SIG_SETMASK WNOHANG);
-use Time::HiRes qw(time);
+use POSIX qw(SIGHUP SIGINT SIGKILL SIGQUIT SIGTERM SIG_BLOCK SIG_SETMASK WNOHANG);
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 
 use PVE::Syscall;
 
 our @EXPORT_OK = qw(secret_pipe spawn run_jobs);
 
 # How long jobs get after a stop to end on the signal the task sent them, before they are sent one of their own, and
-# before they are killed. Tests shorten both.
+# before they are killed. $KILLED_WAIT is how long the end of a killed job is waited for: one that a share or a disk of
+# the node holds in the kernel ends only once that lets it go, which may be never. Tests shorten all three.
 our $STOP_GRACE = 5;
 our $STOP_KILL = 60;
+our $KILLED_WAIT = 60;
 
 # How long the output of a job that has ended is read, for what a child it left behind still writes.
 our $OUTPUT_WAIT = 2;
+
+# Seconds of a clock that runs on when the node's time is set, so that a jump of it ends no job.
+sub seconds {
+    return clock_gettime(CLOCK_MONOTONIC);
+}
 
 # prctl's option that sends the calling process a signal when its parent dies; a stable value of the Linux ABI.
 my $PR_SET_PDEATHSIG = 1;
@@ -145,10 +152,18 @@ sub spawn {
     return { pid => $pid, stdout => $output_reader, stderr => $error_reader };
 }
 
+sub send_signal {
+    my ($signal, @pids) = @_;
+    return kill($signal, @pids);
+}
+
 #
 # Runs jobs, at most $opts{limit} at a time and in their order, and returns when all have ended. Each job is a hash
 # that spawn takes, plus:
 #   prepare  called just before the job starts; it may add to the job and returns handles to close once it runs
+#   progress_timeout  for how many seconds it may print nothing on its standard output, where a tool says how far it
+#                     got; without one it may take any time. A job that is silent for longer is ended, with those
+#                     seconds as silent, and counts as failed.
 #
 # Every line a job prints goes to $opts{line}->($job, $stream, $line), $stream being 'stdout' or 'stderr', and its end
 # to $opts{done}->($job, $status, $error), with the wait status, or the error that kept it from starting. When done
@@ -156,15 +171,17 @@ sub spawn {
 # $opts{skipped}->($job, 'failed', $label) hears of the rest. A job that had ended by then was not stopped: it has no
 # stopped_by, and its own end stands.
 #
+# A job that was sent SIGTERM and has not ended after $STOP_KILL seconds is sent SIGKILL. One that does not end on that
+# either is given up after $KILLED_WAIT seconds: it has held set, and SIGKILL as its status.
+#
 # A stopped task signals its whole process group, the running jobs included. SIGTERM or SIGINT therefore starts no
 # further job, tells $opts{skipped}->($job, 'stopped') of those, and waits for the running ones, so that they can
 # clean up and their last lines still come through; then it dies with "interrupted by signal". Sending them a second
-# signal would kill them at once, so they get one only when they have not ended after $STOP_GRACE seconds, and
-# SIGKILL after $STOP_KILL.
+# signal would kill them at once, so they get one only when they have not ended after $STOP_GRACE seconds.
 #
 # $opts{stop}, when given, is asked between reads whether to stop without a signal; it returns the reason, which
-# run_jobs dies with once the jobs have ended. The running jobs get SIGTERM at once, since nothing else signalled them,
-# and SIGKILL after $STOP_KILL. Either way, every job that was still running at the stop has stopped set.
+# run_jobs dies with once the jobs have ended. The running jobs get SIGTERM at once, since nothing else signalled them.
+# Either way, every job that was still running at the stop has stopped set.
 #
 sub run_jobs {
     my ($jobs, %opts) = @_;
@@ -175,8 +192,8 @@ sub run_jobs {
     my $select = IO::Select->new();
     my $stopping = 0;
 
-    my ($interrupted, $signalled, $killed, $requested);
-    local $SIG{TERM} = sub { $interrupted //= time() };
+    my ($interrupted, $signalled, $requested);
+    local $SIG{TERM} = sub { $interrupted //= seconds() };
     local $SIG{INT} = $SIG{TERM};
 
     # Whether a started job has ended, taking its status when it has.
@@ -185,8 +202,15 @@ sub run_jobs {
         return 1 if defined($job->{status});
         return 0 if waitpid($job->{pid}, WNOHANG) != $job->{pid};
         $job->{status} = $?;
-        $job->{ended} = time();
+        $job->{ended} = seconds();
         return 1;
+    };
+
+    # Sends jobs SIGTERM. The first one starts the time after which they are killed.
+    my $end = sub {
+        my (@ending) = @_;
+        $_->{ending} //= seconds() for @ending;
+        send_signal('TERM', map { $_->{pid} } @ending);
     };
 
     my $finish = sub {
@@ -196,33 +220,34 @@ sub run_jobs {
         $stopping = 1;
         my @stopped = grep { !$ended->($_) } values %running;
         $_->{stopped_by} = $job->{label} for @stopped;
-        kill('TERM', map { $_->{pid} } @stopped);
+        # One that is ending already is not signalled again, which would kill it while it cleans up.
+        $end->(grep { !$_->{ending} } @stopped);
         $opts{skipped}->($_, 'failed', $job->{label}) for splice(@queue);
     };
 
     while (@queue || %running) {
         if (!$interrupted && $opts{stop} && defined(my $reason = $opts{stop}->())) {
             $requested = $reason;
-            $interrupted = time();
-            kill('TERM', map { $_->{pid} } values %running);
+            $interrupted = seconds();
+            $end->(grep { !$_->{ending} } values %running);
             $signalled = 1;
         }
         if ($interrupted) {
             if (!$stopping) {
                 $stopping = 1;
                 $_->{stopped} = 1 for values %running;
+                $_->{ending} //= $interrupted for values %running;
                 $opts{skipped}->($_, 'stopped') for splice(@queue);
             }
-            my @pids = map { $_->{pid} } values %running;
-            my $waited = time() - $interrupted;
-            if ($waited >= $STOP_GRACE && !$signalled) {
-                kill('TERM', @pids);
+            if (!$signalled && seconds() - $interrupted >= $STOP_GRACE) {
+                $end->(values %running);
                 $signalled = 1;
             }
-            if ($waited >= $STOP_KILL && !$killed) {
-                kill('KILL', @pids);
-                $killed = 1;
-            }
+        }
+        for my $job (grep { $_->{ending} && !$_->{killed} } values %running) {
+            next if seconds() - $job->{ending} < $STOP_KILL;
+            send_signal('KILL', $job->{pid});
+            $job->{killed} = seconds();
         }
 
         while (!$stopping && @queue && keys(%running) < $limit) {
@@ -240,6 +265,7 @@ sub run_jobs {
                 next;
             }
             $job->{pid} = $child->{pid};
+            $job->{moved} = seconds();
             $job->{open} = 0;
             for my $stream (qw(stdout stderr)) {
                 my $fh = $child->{$stream} or next;
@@ -256,6 +282,7 @@ sub run_jobs {
             my $handle = $job->{handles}->{$fileno};
             my $read = sysread($fh, my $chunk, 65536);
             if ($read) {
+                $job->{moved} = seconds() if $handle->{stream} eq 'stdout';
                 $handle->{buffer} .= $chunk;
                 while ($handle->{buffer} =~ s/^([^\n]*)\n//) {
                     $opts{line}->($job, $handle->{stream}, $1);
@@ -269,12 +296,25 @@ sub run_jobs {
             $job->{open}--;
         }
 
+        # What the jobs printed has been read by now, also after a time in which this process itself did not run.
+        for my $job (grep { $_->{progress_timeout} && !$_->{ending} } values %running) {
+            my $silent = seconds() - $job->{moved};
+            next if $silent < $job->{progress_timeout} || $ended->($job);
+            $job->{silent} = int($silent);
+            $end->($job);
+        }
+
         for my $pid (keys %running) {
             my $job = $running{$pid};
-            next if !$ended->($job);
+            if (!$ended->($job)) {
+                next if !$job->{killed} || seconds() - $job->{killed} < $KILLED_WAIT;
+                $job->{held} = 1;
+                $job->{status} = SIGKILL;
+                $job->{ended} = 0;
+            }
             # What the job wrote is there to read once it has ended; a child it left behind may hold its output
             # open, which is not waited for long.
-            next if $job->{open} > 0 && time() - $job->{ended} < $OUTPUT_WAIT;
+            next if $job->{open} > 0 && seconds() - $job->{ended} < $OUTPUT_WAIT;
             for my $handle (values %{ $job->{handles} }) {
                 $opts{line}->($job, $handle->{stream}, $handle->{buffer}) if length($handle->{buffer});
                 $select->remove($handle->{fh});

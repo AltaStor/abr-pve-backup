@@ -6,7 +6,8 @@
 # It records its arguments, and the names of the keys it read on standard input, in $ABR_TEST_DIR.
 # A backup named *fail* fails as a missing dirty bitmap does, and one named *unreachable* as an S3 endpoint that does
 # not answer does: the cause first, then what failed with it. One named *slow* runs until SIGTERM and then ends with
-# exit code 0 and no result, as a tool stopped early did on the test cluster. One named *killed* dies by SIGKILL.
+# exit code 0 and no result, as a tool stopped early did on the test cluster. One named *hangs* does the same after 28% of
+# the disk. One named *killed* dies by SIGKILL.
 # info records the same, under the name info, and fails for a folder named *unreachable* as a backup does; for one
 # named *slow* it runs until SIGTERM.
 [ "$1" = --version ] && { echo 1.0.0; exit 0; }
@@ -49,7 +50,8 @@ case $name in *killed*)
     echo "50%"
     kill -KILL $$ ;;
 esac
-case $name in *slow*)
+case $name in *hangs*) echo "28%" ;; esac
+case $name in *slow*|*hangs*)
     trap 'kill $! 2>/dev/null; exit 0' TERM
     sleep 30 &
     wait

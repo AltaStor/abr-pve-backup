@@ -205,6 +205,31 @@ subtest 'a disk that fails stops the others, which say so' => sub {
     $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
 };
 
+subtest 'a disk whose tool hangs is stopped, and says how far it got' => sub {
+    local $0 = task('vzdump', 9002);
+    backup_run(
+        'drive-efidisk0' => { name => 'vm9002-efidisk0-slow', bitmap => 'use' },
+        'drive-scsi0' => { name => 'vm9002-scsi0-hangs', bitmap => 'use', progress_timeout => 1 },
+        'drive-tpmstate0-backup' => { name => 'vm9002-tpmstate0', bitmap => 'new', progress_timeout => 900 },
+    );
+    @logged = ();
+
+    $provider->backup_init(9002, 'qemu', 1795467996);
+    $provider->backup_vm_query_incremental(9002, \%sizes);
+    eval { $provider->backup_vm(9002, "bios: ovmf\n", \%volumes, {}) };
+    my $silent = "abr-nbd-tool made no progress for 1 seconds with the disk 28% done, so it was stopped: check "
+        . "$dir/repo, the network to it, and the storage of the VM's disk";
+    is($@, "backup of drive-scsi0 failed: $silent\n", 'the backup fails with how far the disk got');
+    my $disks = read_json("$RUN/backup-9002.result.json")->{disks};
+    is($disks->{'drive-scsi0'}->{error}, $silent, 'as the result file says');
+    is($disks->{'drive-scsi0'}->{stopped_by}, undef, 'of the disk that failed itself');
+    is($disks->{'drive-efidisk0'}->{error}, 'stopped, since drive-scsi0 failed', 'a disk without a limit went on until then');
+    is($disks->{'drive-tpmstate0-backup'}->{error}, 'not started, since drive-scsi0 failed', 'and the last never started');
+    ok((grep { $_ eq "err: drive-scsi0: $silent" } @logged), 'the task log has the reason');
+
+    $provider->backup_cleanup(9002, 'qemu', 0, { error => "backup failed\n" });
+};
+
 subtest 'a disk whose repository does not answer says why' => sub {
     local $0 = task('vzdump', 9002);
     backup_run('drive-scsi0' => { name => 'vm9002-scsi0-unreachable', bitmap => 'use' });

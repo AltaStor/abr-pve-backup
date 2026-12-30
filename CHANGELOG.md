@@ -34,6 +34,14 @@ All notable changes to `abr-pve-backup` are recorded here.
   seconds: with an outage of 20 seconds in the lab both went on, and the data was
   the same. When the storage stays down, the task fails after that time. The
   package takes abr-disk-tools 1fdfd47.
+- A backup whose `abr-nbd-tool` hung, as on a share or a VM disk that no longer
+  answers, never ended by itself and kept the VM locked and its fleecing images in
+  place. The run file may now name a `progress_timeout` for each disk, and a tool
+  that reports no progress for so long is ended. The disk fails with how far it
+  got, and vzdump cleans up. Needs a backup server that sends the field.
+- A tool that did not end when another disk of the VM had failed is killed after
+  60 seconds, as after a stop. One that a share of the node holds even then is no
+  longer waited for.
 
 ## v26.12 (2026-12-25)
 

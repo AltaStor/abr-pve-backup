@@ -225,6 +225,11 @@
           "description": "Disk size abr-core read from the VM config; when PVE reports another size, the provider asks for new.",
           "type": "integer",
           "minimum": 1
+        },
+        "progress_timeout": {
+          "description": "Seconds the backup of the disk may make no progress before the provider stops it. Without it there is no limit.",
+          "type": "integer",
+          "minimum": 1
         }
       },
       "additionalProperties": false

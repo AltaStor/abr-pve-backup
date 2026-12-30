@@ -25,9 +25,9 @@
     "fleecing_storage": "local-lvm"
   },
   "disks": {
-    "drive-efidisk0": { "name": "vm9002-efidisk0-20261117T210000", "bitmap": "use", "size": 540672 },
-    "drive-scsi0": { "name": "vm9002-scsi0-20261117T210000", "bitmap": "use", "size": 5368709120 },
-    "drive-tpmstate0-backup": { "name": "vm9002-tpmstate0-20261117T210000", "bitmap": "new", "size": 4194304 }
+    "drive-efidisk0": { "name": "vm9002-efidisk0-20261117T210000", "bitmap": "use", "size": 540672, "progress_timeout": 900 },
+    "drive-scsi0": { "name": "vm9002-scsi0-20261117T210000", "bitmap": "use", "size": 5368709120, "progress_timeout": 900 },
+    "drive-tpmstate0-backup": { "name": "vm9002-tpmstate0-20261117T210000", "bitmap": "new", "size": 4194304, "progress_timeout": 900 }
   },
   "secrets": {
     "key": "<encryption key>",

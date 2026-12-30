@@ -84,7 +84,7 @@ subtest 'the backup example: SMB repository, options and secrets' => sub {
     is_deeply($run->{options}, { compression => 3, bwlimit => undef, parallel_disks => 4,
                                  fleecing_storage => 'local-lvm' }, 'options');
     is_deeply($run->{disks}->{'drive-scsi0'}, { name => 'vm9002-scsi0-20261117T210000', bitmap => 'use',
-                                                size => 5368709120 }, 'a disk');
+                                                size => 5368709120, progress_timeout => 900 }, 'a disk');
     is($run->{disks}->{'drive-tpmstate0-backup'}->{bitmap}, 'new', 'the TPM state asks for a new bitmap');
     is($run->{secrets}->{smb_password}, '<share password>', 'the share password');
     is($run->{task}->{type}, 'vzdump', 'the task from the process name');
@@ -207,6 +207,9 @@ subtest 'values' => sub {
     refused('a read-ahead that is not a number',
             changed($restore, sub { $_[0]->{repository}->{s3}->{read_ahead} = 'many' }), 'restore',
             qr/repository\.s3\.read_ahead has an invalid value/);
+    refused('a progress timeout of no time',
+            changed($backup, sub { $_[0]->{disks}->{'drive-scsi0'}->{progress_timeout} = 0 }), 'backup',
+            qr/disks\.drive-scsi0\.progress_timeout is out of range/);
     refused('no disks', changed($backup, sub { $_[0]->{disks} = {} }), 'backup', qr/disks is missing/);
     refused('a disk that is not a drive',
             changed($backup, sub { $_[0]->{disks}->{scsi0} = { name => 'x', bitmap => 'use' } }), 'backup',

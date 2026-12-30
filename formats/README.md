@@ -83,7 +83,7 @@ older provider cannot safely ignore raises `version`, and a provider refuses ver
 | `secrets` | both | `key` (encryption key), `secret_key` (S3), `smb_password`; all optional. abr-core leaves `secrets` out, and the provider takes them from the node helper; an empty object means the run has none |
 | `vmid` | backup | The VM to back up |
 | `options` | backup | `compression` (0–22), `immutability` (`mode` with `retention_days` or `retention_till`), `bwlimit` (MiB/s per disk), `parallel_disks`, `fleecing_storage` (see below) |
-| `disks.<device>` | backup | `name` of the new backup, `bitmap` to ask PVE for (`use`, `new` or `none`), and optionally `size` in bytes |
+| `disks.<device>` | backup | `name` of the new backup, `bitmap` to ask PVE for (`use`, `new` or `none`), and optionally `size` in bytes and `progress_timeout`, see below |
 | `archive` | restore | The restored volume without the storage ID, `backup/<vmid>/qemu-<ctime>` |
 | `target_vmid` | restore | The VM the task restores to |
 | `guest_config`, `firewall_config` | restore | The texts the backup's result file reported; `firewall_config` may be null. abr-core may change the guest config for the restore, see below |
@@ -101,6 +101,12 @@ PVE backs up: all disk keys of the VM config except CD-ROMs, cloud-init drives a
 full and starts a new bitmap; `none` gives a full without a bitmap. abr-core asks for `new` when an active full is due,
 the encryption settings changed, or the previous run of the VM was not registered. The TPM state always gets `new`,
 because PVE attaches it only for the backup.
+
+**Progress timeout.** A disk may take as long as it needs while its backup gets on. abr-nbd-tool prints a line for each
+percent, and when it has printed none for `progress_timeout` seconds, the provider ends it, first with SIGTERM and a
+minute later with SIGKILL. The disk fails, the others are stopped, and vzdump cleans up as after any failure. abr-core
+gives a large disk more time, since a percent of it takes a slow storage longer. Without the field, and with a
+provider before 1.0.31, a tool that hangs holds the VM's backup until someone stops it.
 
 **Fleecing storage.** abr-core starts vzdump with fleecing images on a storage for VM disks and names that storage
 in `fleecing_storage`. qemu-server records a backup's images `vm-<vmid>-fleece-<n>` in the VM's config only after it
