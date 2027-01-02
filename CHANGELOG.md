@@ -26,6 +26,9 @@ All notable changes to `abr-pve-backup` are recorded here.
   nbdkit over a link of 56 ms took 7 s in place of 24 s in the lab, and 15 s in
   place of 30 s in the mode of file-level restores. `verify` and synthetic fulls
   on S3 gain by the same. The package takes abr-disk-tools b681836.
+- `abr-nbd-tool` names the reason the system gives, such as `Permission denied`,
+  when it cannot open, read or write a local disk or file. Backups and restores
+  through PVE work as before. The package takes abr-disk-tools 1d8ae4a.
 
 ### Fixed
 
